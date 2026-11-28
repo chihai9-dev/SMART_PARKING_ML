@@ -252,25 +252,37 @@ export default function App() {
   const stablePlateCandidate = useRef({ plate: '', count: 0 })
   const lastProcessedPlate = useRef('')
 
-  // Load scans + stats
+  // Load scans + stats (with automatic retry while backend is still starting up)
   useEffect(() => {
     let cancelled = false
-    setLoadingScans(true)
-    setErrorMessage('')
-    Promise.all([fetchPlateScans(), fetchPlateScanStats()])
-      .then(([scansData, statsData]) => {
-        if (cancelled) return
-        setScans(scansData)
-        setStats(statsData)
-        setConnected(true)
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return
-        setConnected(false)
-        setErrorMessage(err instanceof Error ? err.message : 'Không thể kết nối với .NET Backend.')
-      })
-      .finally(() => { if (!cancelled) setLoadingScans(false) })
-    return () => { cancelled = true }
+    let retryTimer: number | undefined
+
+    const loadData = (showSpinner: boolean) => {
+      if (showSpinner) setLoadingScans(true)
+      Promise.all([fetchPlateScans(), fetchPlateScanStats()])
+        .then(([scansData, statsData]) => {
+          if (cancelled) return
+          setScans(scansData)
+          setStats(statsData)
+          setConnected(true)
+          setErrorMessage('')
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return
+          setConnected(false)
+          setErrorMessage(err instanceof Error ? err.message : 'Không thể kết nối với .NET Backend.')
+          retryTimer = window.setTimeout(() => loadData(false), 4000)
+        })
+        .finally(() => {
+          if (!cancelled && showSpinner) setLoadingScans(false)
+        })
+    }
+
+    loadData(true)
+    return () => {
+      cancelled = true
+      if (retryTimer) window.clearTimeout(retryTimer)
+    }
   }, [refreshKey])
 
   useEffect(() => { if (activeMenu !== 'camera') stopCamera() }, [activeMenu])
@@ -526,7 +538,9 @@ export default function App() {
 
         {errorMessage && (
           <div className="feedback feedback-error" role="alert" style={{ marginBottom: 20 }}>
-            {errorMessage} — Vui lòng bảo đảm .NET Backend (cổng 5049) và Python AI Service (cổng 5000) đang chạy.
+            {errorMessage.includes('SQL Server')
+              ? errorMessage
+              : `${errorMessage} — Hệ thống đang tự động thử kết nối lại .NET Backend (cổng 5049) sau mỗi 4 giây.`}
           </div>
         )}
 

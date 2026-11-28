@@ -2,9 +2,9 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
-// Keep localhost defaults for normal Windows development.
+// Keep 127.0.0.1 defaults for normal Windows development (avoids IPv6 ::1 ECONNREFUSED).
 // Docker Compose overrides these with service names.
-const backendTarget = process.env.BACKEND_PROXY_TARGET ?? 'http://localhost:5049'
+const backendTarget = process.env.BACKEND_PROXY_TARGET ?? 'http://127.0.0.1:5049'
 const pythonTarget = process.env.PYTHON_PROXY_TARGET ?? 'http://127.0.0.1:5000'
 
 export default defineConfig({
@@ -21,6 +21,10 @@ export default defineConfig({
         target: pythonTarget,
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/python-api/, '/api'),
+      },
+      '/scan-image': {
+        target: pythonTarget,
+        changeOrigin: true,
       },
       '/ticket-image': {
         target: pythonTarget,
