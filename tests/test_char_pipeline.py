@@ -145,6 +145,42 @@ class TestCharPipeline(unittest.TestCase):
         self.assertEqual(plate, "59N334388")
         self.assertTrue(details[3]["constrained"])
 
+    def test_pos3_forced_to_digit_even_when_digit_probability_is_tiny(self):
+        classes = ["3", "4", "5", "8", "9", "B", "N"]
+        idx = {c: i for i, c in enumerate(classes)}
+        # 'B' 45.4%, '3' chỉ 6% (dưới mọi ngưỡng cũ) -> vẫn phải ra '3' do bố cục 4 + 5 ký tự
+        probs = np.full((9, len(classes)), 0.003, dtype=np.float64)
+        probs[0, idx["5"]] = 0.69
+        probs[1, idx["9"]] = 0.96
+        probs[2, idx["N"]] = 0.88
+        probs[3, idx["B"]] = 0.454
+        probs[3, idx["3"]] = 0.06
+        probs[3, idx["8"]] = 0.04
+        for pos, ch in zip(range(4, 9), "34388"):
+            probs[pos, idx[ch]] = 0.9
+
+        rows = [1, 1, 1, 1, 2, 2, 2, 2, 2]
+        plate, _, details = decode_plate_with_constraints(probs, classes, rows=rows, line_count=2)
+        self.assertEqual(plate, "59N334388")
+        self.assertTrue(details[3]["constrained"])
+
+    def test_pos3_keeps_letter_for_two_letter_series(self):
+        classes = ["1", "2", "5", "9", "D", "L"]
+        idx = {c: i for i, c in enumerate(classes)}
+        # Biển seri 2 chữ 59-LD 123.45 -> giữ nguyên 'D'
+        probs = np.full((9, len(classes)), 0.003, dtype=np.float64)
+        probs[0, idx["5"]] = 0.9
+        probs[1, idx["9"]] = 0.9
+        probs[2, idx["L"]] = 0.9
+        probs[3, idx["D"]] = 0.6
+        probs[3, idx["1"]] = 0.2
+        for pos, ch in zip(range(4, 9), "12512"):
+            probs[pos, idx[ch]] = 0.9
+
+        rows = [1, 1, 1, 1, 2, 2, 2, 2, 2]
+        plate, _, _ = decode_plate_with_constraints(probs, classes, rows=rows, line_count=2)
+        self.assertEqual(plate[:4], "59LD")
+
     def test_drop_edge_noise_boxes_removes_low_contrast_smudge(self):
         from src.vision.char_pipeline import CustomCharALPR
 

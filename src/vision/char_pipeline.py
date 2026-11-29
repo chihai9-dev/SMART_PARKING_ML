@@ -610,6 +610,40 @@ def _prune_row_outliers(
     return ordered, line_count
 
 
+def _trim_horizontal_overlaps(
+    ordered: list[CharDetection],
+    plate_bgr: np.ndarray,
+) -> None:
+    """Cắt bớt phần giao ngang giữa 2 box ký tự kề nhau trên cùng 1 hàng để tránh nét chữ bên cạnh lấn vào crop."""
+    if plate_bgr is None or plate_bgr.size == 0 or len(ordered) < 2:
+        return
+    ph, pw = plate_bgr.shape[:2]
+    for i in range(len(ordered) - 1):
+        left = ordered[i]
+        right = ordered[i + 1]
+        if left.row != right.row:
+            continue
+        lx0, ly0, lw, lh = left.bbox
+        rx0, ry0, rw, rh = right.bbox
+        lx1 = lx0 + lw
+        rx1 = rx0 + rw
+        if lx1 <= rx0:
+            continue
+        mid = int(round((lx1 + rx0) / 2.0))
+        new_lw = mid - lx0
+        new_rw = rx1 - mid
+        if new_lw >= max(4, int(round(lw * 0.65))) and new_rw >= max(4, int(round(rw * 0.65))):
+            left.bbox = [lx0, ly0, new_lw, lh]
+            left.w = float(new_lw)
+            left.cx = float(lx0 + new_lw / 2.0)
+            left.crop = plate_bgr[max(0, ly0) : min(ph, ly0 + lh), max(0, lx0) : min(pw, mid)]
+
+            right.bbox = [mid, ry0, new_rw, rh]
+            right.w = float(new_rw)
+            right.cx = float(mid + new_rw / 2.0)
+            right.crop = plate_bgr[max(0, ry0) : min(ph, ry0 + rh), max(0, mid) : min(pw, rx1)]
+
+
 def _allowed_charset_for_position(
     pos: int,
     total_len: int,
@@ -651,6 +685,9 @@ def decode_plate_with_constraints(
     total = len(prob_matrix)
     chosen_chars: list[str] = []
     char_details: list[dict[str, Any]] = []
+    row1_count = (
+        sum(1 for r in rows if int(r) == 1) if rows is not None and line_count == 2 else 0
+    )
 
     for idx in range(total):
         probs = np.asarray(prob_matrix[idx], dtype=np.float64)
@@ -681,12 +718,13 @@ def decode_plate_with_constraints(
             and row_num == 1
             and total >= 8
             and raw_char in VN_LETTERS
-            and raw_conf < 0.70
+            and raw_conf < 0.90
             and len(chosen_chars) == 3
+            and row1_count == 4
         ):
-            # Biển xe máy 2 dòng có 4 ký tự ở Dòng 1 đại đa số có dạng [2 số][1 chữ][1 số] (VD: 59-N3, 62-F3).
-            # Nếu ký tự thứ 4 đọc thành chữ cái với độ tin cậy chưa cao (< 70%) và không thuộc seri 2 chữ phổ biến,
-            # ưu tiên chữ số có xác suất cao nhất (giúp tránh nhầm 3->B, 5->S, 2->Z trên ảnh mờ).
+            # Biển xe máy 2 dòng có 4 ký tự ở Dòng 1 có dạng [2 số][1 chữ][1 số] (VD: 59-N3, 62-F3).
+            # Đây là ràng buộc cấu trúc rất mạnh nên luôn chọn chữ số 1–9 có xác suất cao nhất
+            # (trừ các seri 2 chữ đặc biệt), giúp tránh nhầm 3->B, 5->S, 2->Z trên ảnh mờ.
             series_pair = chosen_chars[2] + raw_char
             common_two_letter = {
                 "MD", "LD", "KT", "NG", "NN", "QT", "CV", "DA", "HC", "CD", "RM", "MK", "TD", "LB",
@@ -697,11 +735,9 @@ def decode_plate_with_constraints(
                 digit_indices = [i for i, ch in enumerate(class_list) if ch in series_digits]
                 if digit_indices:
                     best_digit_idx = max(digit_indices, key=lambda i: probs[i])
-                    best_digit_conf = float(probs[best_digit_idx])
-                    if best_digit_conf >= 0.10 or best_digit_conf >= 0.20 * raw_conf:
-                        final_char = class_list[best_digit_idx]
-                        final_conf = best_digit_conf
-                        constrained = True
+                    final_char = class_list[best_digit_idx]
+                    final_conf = float(probs[best_digit_idx])
+                    constrained = True
 
         chosen_chars.append(final_char)
         char_details.append({
@@ -1197,7 +1233,7 @@ class CustomCharALPR:
 
         ordered, line_count = sort_characters_vn_plate(detections)
         ordered, line_count = _prune_row_outliers(ordered, line_count)
-
+        _trim_horizontal_overlaps(ordered, working_plate)
         rows = [det.row for det in ordered]
 
         if hasattr(self._svm_model, "predict_proba"):
