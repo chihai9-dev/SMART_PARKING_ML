@@ -1197,7 +1197,27 @@ class CustomCharALPR:
                 "engine": "custom_unavailable",
             }
 
-        working_plate = _deskew_plate_if_tilted(plate_bgr)
+        working_plate = plate_bgr
+        # Phóng to ảnh biển số chụp xa (độ phân giải thấp) trước khi xoay thẳng và cắt ký tự:
+        # khi mỗi ký tự chỉ rộng 5-7px, làm tròn tọa độ box (±1-2px) và warpAffine dễ làm dính
+        # nét ký tự kề nhau (VD: 'N' lấn sang mép trái số '3' gây nhầm '3' thành '8'/'B').
+        if cv2 is not None and working_plate is not None and working_plate.size > 0:
+            ph, pw = working_plate.shape[:2]
+            if ph >= 12 and pw >= 20:
+                aspect = pw / float(max(ph, 1))
+                min_target_h = 64 if aspect >= 2.2 else 96
+                if ph < min_target_h:
+                    up_scale = min(3.0, min_target_h / float(ph))
+                    working_plate = cv2.resize(
+                        working_plate,
+                        (
+                            max(1, int(round(pw * up_scale))),
+                            max(1, int(round(ph * up_scale))),
+                        ),
+                        interpolation=cv2.INTER_CUBIC,
+                    )
+
+        working_plate = _deskew_plate_if_tilted(working_plate)
         detections, seg_engine = self.detect_characters(working_plate)
         if not detections:
             return {

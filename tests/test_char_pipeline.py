@@ -245,6 +245,36 @@ class TestCharPipeline(unittest.TestCase):
         self.assertEqual(sum(1 for d in ordered if d.row == 1), 4)
         self.assertEqual(sum(1 for d in ordered if d.row == 2), 5)
 
+    def test_recognize_plate_crop_upscales_low_res_plate_before_char_detection(self):
+        from src.vision.char_pipeline import CustomCharALPR
+
+        class _DummySvm:
+            classes_ = ["3", "8"]
+
+            def predict_proba(self, X):
+                out = np.zeros((len(X), 2), dtype=np.float64)
+                out[:, 0] = 0.9
+                out[:, 1] = 0.1
+                return out
+
+        alpr = CustomCharALPR()
+        alpr._loaded = True
+        alpr._svm_model = _DummySvm()
+
+        seen_shapes: list[tuple[int, int]] = []
+
+        def _fake_detect(plate_bgr, **_kwargs):
+            seen_shapes.append(plate_bgr.shape[:2])
+            return [_dummy_det(20, 20, 12, 24)], "fake"
+
+        alpr.detect_characters = _fake_detect  # type: ignore[method-assign]
+
+        tiny_plate = np.full((32, 41, 3), 230, dtype=np.uint8)
+        alpr.recognize_plate_crop(tiny_plate, include_char_crops_b64=False)
+        self.assertEqual(len(seen_shapes), 1)
+        self.assertGreaterEqual(seen_shapes[0][0], 96)
+        self.assertGreaterEqual(seen_shapes[0][1], 120)
+
 
 if __name__ == "__main__":
     unittest.main()
