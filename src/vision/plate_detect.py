@@ -141,10 +141,14 @@ def find_plate_regions(image: np.ndarray, max_candidates: int = 5) -> list[dict[
         yolo_candidates.sort(key=lambda c: c["score"], reverse=True)
         return yolo_candidates[:max(1, max_candidates)]
 
-    image = resize_max(image, 1600)
-    h, w = image.shape[:2]
+    orig_image = image
+    orig_h, orig_w = orig_image.shape[:2]
+    work = resize_max(orig_image, 1600)
+    h, w = work.shape[:2]
+    scale_x = orig_w / float(max(w, 1))
+    scale_y = orig_h / float(max(h, 1))
     img_area = h * w
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
     gray = cv2.bilateralFilter(gray, 11, 60, 60)
 
     candidates: list[dict[str, Any]] = []
@@ -163,11 +167,15 @@ def find_plate_regions(image: np.ndarray, max_candidates: int = 5) -> list[dict[
         if score <= 0:
             return
         seen.add(key)
-        crop = image[y0:y1, x0:x1]
+        ox0 = max(0, int(round(x0 * scale_x)))
+        oy0 = max(0, int(round(y0 * scale_y)))
+        ox1 = min(orig_w, int(round(x1 * scale_x)))
+        oy1 = min(orig_h, int(round(y1 * scale_y)))
+        crop = orig_image[oy0:oy1, ox0:ox1]
         if crop.size == 0:
             return
         candidates.append({
-            "bbox": [int(x0), int(y0), int(x1 - x0), int(y1 - y0)],
+            "bbox": [int(ox0), int(oy0), int(ox1 - ox0), int(oy1 - oy0)],
             "crop": crop,
             "score": float(score),
         })
@@ -182,7 +190,7 @@ def find_plate_regions(image: np.ndarray, max_candidates: int = 5) -> list[dict[
         add_rect(x, y, bw, bh)
 
     # 2) Vùng sáng (biển trắng / vàng)
-    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    hsv = cv2.cvtColor(work, cv2.COLOR_BGR2HSV)
     white = cv2.inRange(hsv, (0, 0, 140), (180, 80, 255))
     yellow = cv2.inRange(hsv, (15, 40, 80), (40, 255, 255))
     mask = cv2.bitwise_or(white, yellow)
@@ -205,10 +213,10 @@ def find_plate_regions(image: np.ndarray, max_candidates: int = 5) -> list[dict[
 
     candidates.sort(key=lambda c: c["score"], reverse=True)
     if not candidates:
-        candidates.append({"bbox": [0, 0, w, h], "crop": image, "score": 0.05})
+        candidates.append({"bbox": [0, 0, orig_w, orig_h], "crop": orig_image, "score": 0.05})
     # Luôn giữ toàn ảnh ở cuối như phương án dự phòng. Trường hợp webcam
     # có biển số lớn nhưng các contour không rõ, OCR vẫn còn cơ hội đọc được.
-    full = {"bbox": [0, 0, w, h], "crop": image, "score": 0.02}
+    full = {"bbox": [0, 0, orig_w, orig_h], "crop": orig_image, "score": 0.02}
     candidates = sorted(candidates, key=lambda c: c["score"], reverse=True)
     normal = candidates[:max(1, max_candidates - 1)]
     normal.append(full)

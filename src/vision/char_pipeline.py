@@ -1250,7 +1250,7 @@ class CustomCharALPR:
             item["col_in_row"] = int(det.col)
             item["det_confidence"] = round(det.det_conf, 4)
             if include_char_crops_b64:
-                item["crop_jpeg_b64"] = image_to_jpeg_base64(det.crop)
+                item["crop_jpeg_b64"] = image_to_jpeg_base64(det.crop, quality=95)
 
         result: dict[str, Any] = {
             "plate": plate,
@@ -1261,7 +1261,7 @@ class CustomCharALPR:
         }
         if include_char_crops_b64 and details:
             vis_chars = annotate_plate_characters(working_plate, details)
-            result["char_annotated_jpeg_b64"] = image_to_jpeg_base64(vis_chars)
+            result["char_annotated_jpeg_b64"] = image_to_jpeg_base64(vis_chars, quality=92)
         return result
 
 

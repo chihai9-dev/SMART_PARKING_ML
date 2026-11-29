@@ -336,7 +336,7 @@ class PlateRecognizer:
         engine_mode: str = "auto",
         include_char_crops_b64: bool = True,
     ) -> dict[str, Any]:
-        image = resize_max(load_image(source), 1280)
+        image = load_image(source)
         regions = find_plate_regions(image)
         custom = get_custom_char_alpr()
         use_custom = (
@@ -422,8 +422,8 @@ class PlateRecognizer:
         if crop.size == 0:
             crop = image
         annotated = resize_max(annotate_plate(image, bbox, best.get("plate") or ""), 960)
-        best["crop_jpeg_b64"] = image_to_jpeg_base64(crop, quality=82)
-        best["annotated_jpeg_b64"] = image_to_jpeg_base64(annotated, quality=78)
+        best["crop_jpeg_b64"] = image_to_jpeg_base64(crop, quality=92)
+        best["annotated_jpeg_b64"] = image_to_jpeg_base64(annotated, quality=82)
         return best
 
 
