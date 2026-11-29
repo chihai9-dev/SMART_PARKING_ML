@@ -181,6 +181,19 @@ class TestCharPipeline(unittest.TestCase):
         plate, _, _ = decode_plate_with_constraints(probs, classes, rows=rows, line_count=2)
         self.assertEqual(plate[:4], "59LD")
 
+    def test_left_right_cavity_ratio_separates_3_from_8(self):
+        from src.vision.char_pipeline import CustomCharALPR
+
+        c3 = np.full((64, 42, 3), 240, dtype=np.uint8)
+        cv2.putText(c3, "3", (4, 54), cv2.FONT_HERSHEY_SIMPLEX, 1.8, (20, 20, 20), 5, cv2.LINE_AA)
+        c8 = np.full((64, 42, 3), 240, dtype=np.uint8)
+        cv2.putText(c8, "8", (4, 54), cv2.FONT_HERSHEY_SIMPLEX, 1.8, (20, 20, 20), 5, cv2.LINE_AA)
+
+        r3 = CustomCharALPR._left_right_cavity_ratio(c3)
+        r8 = CustomCharALPR._left_right_cavity_ratio(c8)
+        self.assertLess(r3, 0.62)
+        self.assertGreater(r8, 0.78)
+
     def test_drop_edge_noise_boxes_removes_low_contrast_smudge(self):
         from src.vision.char_pipeline import CustomCharALPR
 

@@ -14,7 +14,7 @@ try:
 except ImportError:  # pragma: no cover
     cv2 = None
 
-from src.features.char_hog import CHAR_IMAGE_SIZE, extract_char_hog_features
+from src.features.char_hog import CHAR_IMAGE_SIZE, extract_char_hog_features, preprocess_char_crop
 from src.vision.preprocess import image_to_jpeg_base64
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1121,6 +1121,37 @@ class CustomCharALPR:
         return new_ordered, new_lc, True
 
     @staticmethod
+    def _left_right_cavity_ratio(crop: np.ndarray) -> float:
+        """Đo tỷ lệ mật độ mực bên trái / bên phải tại 2 khoang trên-dưới (phân biệt số '3' hở trái với '8'/'B' kín trái)."""
+        if crop is None or crop.size == 0:
+            return 1.0
+        norm = preprocess_char_crop(crop, size=CHAR_IMAGE_SIZE)
+        ink = (255.0 - norm.astype(np.float32)) / 255.0
+        col_ink = ink[4:28, :].mean(axis=0)
+        xs = np.where(col_ink > 0.18)[0]
+        if xs.size < 6:
+            return 1.0
+        x0, x1 = int(xs[0]), int(xs[-1]) + 1
+        sub = ink[4:28, x0:x1]
+        sh, sw = sub.shape
+        if sw < 6 or sh < 10:
+            return 1.0
+        # Bỏ 1px ngoài cùng bên trái nếu bề rộng đủ lớn để tránh nét ký tự lân cận (VD: 'N' sát '3') làm nhiễu
+        left_start = 1 if sw >= 9 else 0
+        q_w = max(2, int(round(sw * 0.35)))
+        band_top = sub[int(sh * 0.18) : int(sh * 0.44), :]
+        band_bot = sub[int(sh * 0.56) : int(sh * 0.82), :]
+        left_ink = 0.5 * (
+            float(band_top[:, left_start : left_start + q_w].mean())
+            + float(band_bot[:, left_start : left_start + q_w].mean())
+        )
+        right_ink = 0.5 * (
+            float(band_top[:, -q_w:].mean())
+            + float(band_bot[:, -q_w:].mean())
+        )
+        return float(left_ink / max(right_ink, 1e-4))
+
+    @staticmethod
     def _sharpen_crop(crop: np.ndarray) -> np.ndarray:
         """Làm sắc nét nhẹ (Unsharp Mask) giúp khôi phục biên nét trên ảnh ký tự chụp xa/mờ."""
         if cv2 is None or crop is None or crop.size == 0:
@@ -1222,6 +1253,37 @@ class CustomCharALPR:
                 rows=rows,
                 line_count=line_count,
             )
+            # Hậu kiểm hình học 3 vs 8/B: số '3' luôn hở nét bên trái (tỷ lệ mực trái/phải < 0.62),
+            # trong khi '8' và 'B' kín nét 2 bên (~0.98). Chỉ áp dụng tại vị trí cho phép chữ số
+            # khi xác suất chưa cao (< 0.65) hoặc vừa bị ép từ B -> 8.
+            class_upper = [str(c).upper() for c in classes]
+            idx_3 = class_upper.index("3") if "3" in class_upper else -1
+            if idx_3 >= 0:
+                updated = False
+                for i, (det, item) in enumerate(zip(ordered, details)):
+                    ch = item["char"]
+                    if ch not in ("8", "B"):
+                        continue
+                    allowed = _allowed_charset_for_position(
+                        i, len(ordered), row=int(det.row), line_count=line_count
+                    )
+                    if allowed is not None and "3" not in allowed:
+                        continue
+                    uncertain = item["confidence"] < 0.65 or (
+                        item["raw_char"] == "B" and ch == "8"
+                    )
+                    if not uncertain:
+                        continue
+                    lr_ratio = self._left_right_cavity_ratio(det.crop)
+                    if lr_ratio < 0.62:
+                        p3 = float(probs[i, idx_3])
+                        item["char"] = "3"
+                        item["confidence"] = round(max(p3, float(item["confidence"])), 4)
+                        item["constrained"] = True
+                        updated = True
+                if updated:
+                    plate = "".join(d["char"] for d in details)
+                    mean_conf = round(float(np.mean([d["confidence"] for d in details])), 4)
         else:
             features = np.vstack([
                 extract_char_hog_features(det.crop, size=CHAR_IMAGE_SIZE)
