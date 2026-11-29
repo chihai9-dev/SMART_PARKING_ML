@@ -32,3 +32,6 @@ Backend/.vs/
 data/processed/scans/
 __pycache__/
 *.pyc
+
+char_detect.onnx
+char_svm_model.joblib
