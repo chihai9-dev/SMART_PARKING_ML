@@ -122,6 +122,27 @@ class TestCharPipeline(unittest.TestCase):
         self.assertEqual(plate, "59209978")
         self.assertFalse(details[2]["constrained"])
 
+    def test_constrained_decoding_prefers_digit_at_pos3_on_two_line_motorbike_plate(self):
+        classes = ["3", "4", "5", "8", "9", "B", "N"]
+        idx = {c: i for i, c in enumerate(classes)}
+        # Biển 59-N3 343.88: vị trí 3 ('3') bị mờ đọc nhầm thành 'B' (45.7%), '3' đứng sau (32%)
+        probs = np.full((9, len(classes)), 0.005, dtype=np.float64)
+        probs[0, idx["5"]] = 0.71
+        probs[1, idx["9"]] = 0.95
+        probs[2, idx["N"]] = 0.94
+        probs[3, idx["B"]] = 0.457
+        probs[3, idx["3"]] = 0.32
+        probs[4, idx["3"]] = 0.95
+        probs[5, idx["4"]] = 0.78
+        probs[6, idx["3"]] = 0.99
+        probs[7, idx["8"]] = 0.68
+        probs[8, idx["8"]] = 0.34
+
+        rows = [1, 1, 1, 1, 2, 2, 2, 2, 2]
+        plate, _, details = decode_plate_with_constraints(probs, classes, rows=rows, line_count=2)
+        self.assertEqual(plate, "59N334388")
+        self.assertTrue(details[3]["constrained"])
+
     def test_drop_edge_noise_boxes_removes_low_contrast_smudge(self):
         from src.vision.char_pipeline import CustomCharALPR
 

@@ -675,6 +675,31 @@ def decode_plate_with_constraints(
                     final_char = class_list[best_allowed_idx]
                     final_conf = best_allowed_conf
                     constrained = True
+        elif (
+            idx == 3
+            and line_count == 2
+            and row_num == 1
+            and total >= 8
+            and raw_char in VN_LETTERS
+            and raw_conf < 0.70
+            and len(chosen_chars) == 3
+        ):
+            # Biển xe máy 2 dòng có 4 ký tự ở Dòng 1 đại đa số có dạng [2 số][1 chữ][1 số] (VD: 59-N3, 62-F3).
+            # Nếu ký tự thứ 4 đọc thành chữ cái với độ tin cậy chưa cao (< 70%) và không thuộc seri 2 chữ phổ biến,
+            # ưu tiên chữ số có xác suất cao nhất (giúp tránh nhầm 3->B, 5->S, 2->Z trên ảnh mờ).
+            series_pair = chosen_chars[2] + raw_char
+            common_two_letter = {
+                "MD", "LD", "KT", "NG", "NN", "QT", "CV", "DA", "HC", "CD", "RM", "MK", "TD", "LB",
+            }
+            if chosen_chars[2] != "A" and series_pair not in common_two_letter:
+                digit_indices = [i for i, ch in enumerate(class_list) if ch in VN_DIGITS]
+                if digit_indices:
+                    best_digit_idx = max(digit_indices, key=lambda i: probs[i])
+                    best_digit_conf = float(probs[best_digit_idx])
+                    if best_digit_conf >= 0.12 or best_digit_conf >= 0.25 * raw_conf:
+                        final_char = class_list[best_digit_idx]
+                        final_conf = best_digit_conf
+                        constrained = True
 
         chosen_chars.append(final_char)
         char_details.append({
