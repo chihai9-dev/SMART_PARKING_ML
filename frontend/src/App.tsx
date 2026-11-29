@@ -387,15 +387,16 @@ function colorCodeToLabel(code?: string | null) {
   return COLOR_CFG[code]?.label ?? 'Ngoài phạm vi hỗ trợ'
 }
 
-async function optimizeImageForUpload(file: File, maxSide = 1280): Promise<Blob> {
-  if (file.size <= 350 * 1024) return file
+async function optimizeImageForUpload(file: File, maxSide = 4096): Promise<Blob> {
+  // Giữ nguyên ảnh gốc khi tải từ file để vùng biển số không bị mất nét trước khi cắt ký tự
+  if (file.size <= 8 * 1024 * 1024) return file
   return new Promise(resolve => {
     const img = new Image()
     const url = URL.createObjectURL(file)
     img.onload = () => {
       URL.revokeObjectURL(url)
       const longest = Math.max(img.naturalWidth, img.naturalHeight)
-      if (longest <= maxSide && file.size <= 900 * 1024) {
+      if (longest <= maxSide) {
         resolve(file)
         return
       }
@@ -409,7 +410,7 @@ async function optimizeImageForUpload(file: File, maxSide = 1280): Promise<Blob>
         return
       }
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-      canvas.toBlob(blob => resolve(blob ?? file), 'image/jpeg', 0.86)
+      canvas.toBlob(blob => resolve(blob ?? file), 'image/jpeg', 0.95)
     }
     img.onerror = () => {
       URL.revokeObjectURL(url)
