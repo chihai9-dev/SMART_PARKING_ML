@@ -2,7 +2,7 @@
   "task": "Phân loại ký tự biển số xe Việt Nam (Tách từng ký tự + Sắp xếp 1-2 dòng + HOG & SVM)",
   "algorithm": "SVC(kernel='rbf', probability=True)",
   "model_artifact": "char_svm_model.joblib",
-  "model_sha256": "7f15825ca1eb6d719671fcdc575c36cfb530f5eeef4bb4a2b4b6f5ff23073fde",
+  "model_sha256": "133877fce27527d02095ae67d947d0f0ad6ff6b245f9f3a0bd35ac169f8b4c60",
   "feature_dim": 324,
   "char_image_size": [
     32,
@@ -121,5 +121,6 @@
   "runtime": {
     "python": "3.15.0",
     "scikit_learn": "1.9.1"
-  }
+  },
+  "portable_weights": "char_svm_weights.npz"
 }

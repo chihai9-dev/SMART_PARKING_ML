@@ -336,7 +336,7 @@ class PlateRecognizer:
         engine_mode: str = "auto",
         include_char_crops_b64: bool = True,
     ) -> dict[str, Any]:
-        image = resize_max(load_image(source), 1600)
+        image = resize_max(load_image(source), 1280)
         regions = find_plate_regions(image)
         custom = get_custom_char_alpr()
         use_custom = (
@@ -400,34 +400,8 @@ class PlateRecognizer:
                     )
                     if new_key > best_key:
                         best = candidate
-                if candidate["valid"] and candidate["confidence"] >= 0.55:
+                if candidate["valid"] and candidate["confidence"] >= 0.45:
                     break
-
-            # Dự phòng an toàn ở chế độ auto: nếu ảnh quá mờ khiến bộ tách ký tự không tìm đủ chuỗi hợp lệ
-            if (
-                engine_mode == "auto"
-                and use_custom
-                and (best is None or not best.get("valid"))
-            ):
-                for region in regions[:2]:
-                    items, fb_engine = self._ocr_image(region["crop"])
-                    if not items:
-                        continue
-                    fb_plate, fb_conf = _assemble_from_items(items)
-                    if is_valid_vn_plate(fb_plate):
-                        best = {
-                            "plate": fb_plate,
-                            "raw_candidates": items,
-                            "confidence": fb_conf,
-                            "engine": fb_engine,
-                            "valid": True,
-                            "bbox": region["bbox"],
-                            "region_score": region["score"],
-                            "line_count": best.get("line_count", 0) if best else 0,
-                            "characters": best.get("characters", []) if best else [],
-                            "char_annotated_jpeg_b64": best.get("char_annotated_jpeg_b64") if best else None,
-                        }
-                        break
 
         if best is None:
             best = {
@@ -447,9 +421,9 @@ class PlateRecognizer:
         crop = image[y:y + bh, x:x + bw]
         if crop.size == 0:
             crop = image
-        annotated = annotate_plate(image, bbox, best.get("plate") or "")
-        best["crop_jpeg_b64"] = image_to_jpeg_base64(crop)
-        best["annotated_jpeg_b64"] = image_to_jpeg_base64(annotated)
+        annotated = resize_max(annotate_plate(image, bbox, best.get("plate") or ""), 960)
+        best["crop_jpeg_b64"] = image_to_jpeg_base64(crop, quality=82)
+        best["annotated_jpeg_b64"] = image_to_jpeg_base64(annotated, quality=78)
         return best
 
 

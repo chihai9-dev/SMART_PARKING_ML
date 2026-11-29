@@ -25,7 +25,9 @@ from src.models.classification import (
     load_knn_model,
     predict_plate_color,
 )
-from src.vision.plate_ocr import normalize_plate, recognize_plate
+from src.vision.char_pipeline import get_custom_char_alpr
+from src.vision.plate_detect import _get_yolo_backend
+from src.vision.plate_ocr import get_recognizer, normalize_plate, recognize_plate
 
 
 app = Flask(__name__)
@@ -60,6 +62,10 @@ CHAR_MODEL_META_PATH = ROOT_DIR / "models" / "classification" / "char_model_meta
 CHAR_COMPARISON_PATH = ROOT_DIR / "outputs" / "results" / "char_algorithm_comparison.json"
 color_model = load_color_model()
 knn_color_model = load_knn_model()
+# Nạp trước YOLOv8 ONNX + HOG-SVM ngay khi khởi động để lượt nhận diện đầu tiên phản hồi tức thì
+_get_yolo_backend()
+_ = get_custom_char_alpr().is_available
+get_recognizer()
 
 SMARTPARKING_API_URL = os.getenv(
     "SMARTPARKING_API_URL",
@@ -101,9 +107,9 @@ def _http_json_request(method: str, url: str, payload=None):
     try:
         context = _backend_ssl_context()
         if context is not None:
-            response = urlopen(req, timeout=20, context=context)
+            response = urlopen(req, timeout=2.5, context=context)
         else:
-            response = urlopen(req, timeout=20)
+            response = urlopen(req, timeout=2.5)
 
         with response:
             raw = response.read().decode("utf-8")
@@ -515,9 +521,9 @@ def list_scans():
 if __name__ == "__main__":
     print("==================================================")
     print(" ALPR System - Nhận diện biển số & phân loại màu")
-    print(" YOLO/OCR + RandomForest Color Classifier + .NET API")
+    print(" YOLOv8 + Tách ký tự 1-2 dòng + HOG-SVM + .NET API")
     print("==================================================")
     print("Backend: {}".format(SMARTPARKING_API_URL))
     print("Python: http://127.0.0.1:5000")
     print("==================================================")
-    app.run(debug=True, port=5000)
+    app.run(host="127.0.0.1", port=5000, debug=False, threaded=True)

@@ -106,6 +106,8 @@ def load_color_model(model_path: Path | str | None = None) -> RandomForestClassi
         try:
             model = joblib.load(path)
             if _is_valid_color_model(model):
+                if hasattr(model, "n_jobs"):
+                    model.n_jobs = 1
                 LOGGER.info("Loaded plate color model from %s", path)
                 return model
             LOGGER.warning(
