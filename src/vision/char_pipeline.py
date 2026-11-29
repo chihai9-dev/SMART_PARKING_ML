@@ -692,11 +692,13 @@ def decode_plate_with_constraints(
                 "MD", "LD", "KT", "NG", "NN", "QT", "CV", "DA", "HC", "CD", "RM", "MK", "TD", "LB",
             }
             if chosen_chars[2] != "A" and series_pair not in common_two_letter:
-                digit_indices = [i for i, ch in enumerate(class_list) if ch in VN_DIGITS]
+                # Seri số xe máy Việt Nam ở vị trí thứ 4 luôn từ 1–9 (không có N0, B0, F0...)
+                series_digits = VN_DIGITS - {"0"}
+                digit_indices = [i for i, ch in enumerate(class_list) if ch in series_digits]
                 if digit_indices:
                     best_digit_idx = max(digit_indices, key=lambda i: probs[i])
                     best_digit_conf = float(probs[best_digit_idx])
-                    if best_digit_conf >= 0.12 or best_digit_conf >= 0.25 * raw_conf:
+                    if best_digit_conf >= 0.10 or best_digit_conf >= 0.20 * raw_conf:
                         final_char = class_list[best_digit_idx]
                         final_conf = best_digit_conf
                         constrained = True
@@ -1116,6 +1118,37 @@ class CustomCharALPR:
         new_ordered, new_lc = sort_characters_vn_plate(kept)
         return new_ordered, new_lc, True
 
+    @staticmethod
+    def _sharpen_crop(crop: np.ndarray) -> np.ndarray:
+        """Làm sắc nét nhẹ (Unsharp Mask) giúp khôi phục biên nét trên ảnh ký tự chụp xa/mờ."""
+        if cv2 is None or crop is None or crop.size == 0:
+            return crop
+        blur = cv2.GaussianBlur(crop, (0, 0), 1.0)
+        return cv2.addWeighted(crop, 1.65, blur, -0.65, 0)
+
+    def _predict_proba_tta(self, detections: Sequence[CharDetection]) -> np.ndarray:
+        """Test-Time Augmentation (ảnh gốc + ảnh làm sắc nét) trong 1 batch để tăng độ tin cậy."""
+        n = len(detections)
+        orig_feats = np.vstack([
+            extract_char_hog_features(det.crop, size=CHAR_IMAGE_SIZE)
+            for det in detections
+        ])
+        if cv2 is None:
+            return self._svm_model.predict_proba(orig_feats)
+
+        sharp_feats = np.vstack([
+            extract_char_hog_features(self._sharpen_crop(det.crop), size=CHAR_IMAGE_SIZE)
+            for det in detections
+        ])
+        both_probs = self._svm_model.predict_proba(np.vstack([orig_feats, sharp_feats]))
+        p_orig = both_probs[:n]
+        p_sharp = both_probs[n:]
+
+        # Nếu bản làm sắc nét cho đỉnh xác suất rõ rệt hơn ảnh gốc (ảnh bị mờ), ưu tiên trọng số cao hơn
+        sharp_gain = np.max(p_sharp, axis=1) > (np.max(p_orig, axis=1) + 0.08)
+        w_sharp = np.where(sharp_gain, 0.65, 0.45)[:, None]
+        return (1.0 - w_sharp) * p_orig + w_sharp * p_sharp
+
     def recognize_plate_crop(
         self,
         plate_bgr: np.ndarray,
@@ -1165,14 +1198,10 @@ class CustomCharALPR:
         ordered, line_count = sort_characters_vn_plate(detections)
         ordered, line_count = _prune_row_outliers(ordered, line_count)
 
-        features = np.vstack([
-            extract_char_hog_features(det.crop, size=CHAR_IMAGE_SIZE)
-            for det in ordered
-        ])
         rows = [det.row for det in ordered]
 
         if hasattr(self._svm_model, "predict_proba"):
-            probs = self._svm_model.predict_proba(features)
+            probs = self._predict_proba_tta(ordered)
             ordered_clean, line_count_clean, dropped = self._drop_edge_noise_boxes(
                 ordered,
                 probs,
@@ -1182,11 +1211,7 @@ class CustomCharALPR:
             if dropped:
                 ordered = ordered_clean
                 line_count = line_count_clean
-                features = np.vstack([
-                    extract_char_hog_features(det.crop, size=CHAR_IMAGE_SIZE)
-                    for det in ordered
-                ])
-                probs = self._svm_model.predict_proba(features)
+                probs = self._predict_proba_tta(ordered)
                 rows = [det.row for det in ordered]
 
             classes = list(self._svm_model.classes_)
@@ -1197,6 +1222,10 @@ class CustomCharALPR:
                 line_count=line_count,
             )
         else:
+            features = np.vstack([
+                extract_char_hog_features(det.crop, size=CHAR_IMAGE_SIZE)
+                for det in ordered
+            ])
             preds = self._svm_model.predict(features)
             plate = "".join(str(p).upper() for p in preds)
             mean_conf = float(np.mean([d.det_conf for d in ordered]))
