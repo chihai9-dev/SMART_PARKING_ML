@@ -143,12 +143,7 @@ class PlateRecognizer:
                 from rapidocr_onnxruntime import RapidOCR
             self._rapid = RapidOCR()
             return self._rapid
-        except Exception as e:
-            import traceback
-            print("=== LỖI KHỞI TẠO RAPIDOCR ===")
-            print(f"Lỗi: {e}")
-            traceback.print_exc()
-            print("=============================")
+        except Exception:
             self._rapid_failed = True
             return None
 
@@ -320,23 +315,26 @@ class PlateRecognizer:
         )
         plate = normalize_plate(res.get("plate"))
         conf = float(res.get("confidence", 0.0))
-        return {
+        out: dict[str, Any] = {
             "plate": plate,
             "raw_candidates": [(res.get("plate") or "", conf)],
             "confidence": conf,
-            "engine": res.get("engine", "custom_yolo_hog_svm"),
+            "engine": res.get("engine", "yolo_plate_charseg_hog_svm"),
             "valid": is_valid_vn_plate(plate),
             "bbox": region["bbox"],
             "region_score": region["score"],
             "line_count": res.get("line_count", 0),
             "characters": res.get("characters", []),
         }
+        if res.get("char_annotated_jpeg_b64"):
+            out["char_annotated_jpeg_b64"] = res["char_annotated_jpeg_b64"]
+        return out
 
     def recognize(
         self,
         source: ImageInput,
         engine_mode: str = "auto",
-        include_char_crops_b64: bool = False,
+        include_char_crops_b64: bool = True,
     ) -> dict[str, Any]:
         image = resize_max(load_image(source), 1600)
         regions = find_plate_regions(image)
@@ -346,7 +344,7 @@ class PlateRecognizer:
             or (engine_mode == "auto" and custom.is_available)
         )
 
-        engine = "custom_yolo_hog_svm" if use_custom else "none"
+        engine = "yolo_plate_charseg_hog_svm" if use_custom else "none"
         best: dict[str, Any] | None = None
 
         if use_custom and not custom.is_available:
@@ -357,10 +355,10 @@ class PlateRecognizer:
                 "engine": "custom_unavailable",
                 "valid": False,
                 "bbox": regions[0]["bbox"] if regions else [0, 0, image.shape[1], image.shape[0]],
+                "line_count": 0,
                 "characters": [],
                 "message": (
-                    "Chưa có model tự train. Hãy đặt char_detect.onnx vào models/vision/ "
-                    "và char_svm_model.joblib vào models/classification/."
+                    "Chưa có model phân loại ký tự. Hãy chạy: python train_char_classifier.py"
                 ),
             }
         else:
@@ -382,16 +380,54 @@ class PlateRecognizer:
                         "valid": is_valid_vn_plate(plate),
                         "bbox": region["bbox"],
                         "region_score": region["score"],
+                        "line_count": 0,
+                        "characters": [],
                     }
                 if best is None:
                     best = candidate
                 else:
-                    best_key = (int(best["valid"]), best["confidence"], best.get("region_score", 0))
-                    new_key = (int(candidate["valid"]), candidate["confidence"], candidate["region_score"])
+                    best_key = (
+                        int(best["valid"]),
+                        len(best.get("characters", [])) if best["valid"] else 0,
+                        best["confidence"],
+                        best.get("region_score", 0),
+                    )
+                    new_key = (
+                        int(candidate["valid"]),
+                        len(candidate.get("characters", [])) if candidate["valid"] else 0,
+                        candidate["confidence"],
+                        candidate["region_score"],
+                    )
                     if new_key > best_key:
                         best = candidate
-                if candidate["valid"] and candidate["confidence"] >= 0.35:
+                if candidate["valid"] and candidate["confidence"] >= 0.55:
                     break
+
+            # Dự phòng an toàn ở chế độ auto: nếu ảnh quá mờ khiến bộ tách ký tự không tìm đủ chuỗi hợp lệ
+            if (
+                engine_mode == "auto"
+                and use_custom
+                and (best is None or not best.get("valid"))
+            ):
+                for region in regions[:2]:
+                    items, fb_engine = self._ocr_image(region["crop"])
+                    if not items:
+                        continue
+                    fb_plate, fb_conf = _assemble_from_items(items)
+                    if is_valid_vn_plate(fb_plate):
+                        best = {
+                            "plate": fb_plate,
+                            "raw_candidates": items,
+                            "confidence": fb_conf,
+                            "engine": fb_engine,
+                            "valid": True,
+                            "bbox": region["bbox"],
+                            "region_score": region["score"],
+                            "line_count": best.get("line_count", 0) if best else 0,
+                            "characters": best.get("characters", []) if best else [],
+                            "char_annotated_jpeg_b64": best.get("char_annotated_jpeg_b64") if best else None,
+                        }
+                        break
 
         if best is None:
             best = {
@@ -427,9 +463,12 @@ def get_recognizer() -> PlateRecognizer:
     return _DEFAULT_RECOGNIZER
 
 
-def recognize_plate(source: ImageInput) -> dict[str, Any]:
+def recognize_plate(
+    source: ImageInput,
+    include_char_crops_b64: bool = True,
+) -> dict[str, Any]:
     """Nhận diện biển số từ ảnh (đường dẫn, bytes hoặc ndarray)."""
-    return get_recognizer().recognize(source)
+    return get_recognizer().recognize(source, include_char_crops_b64=include_char_crops_b64)
 
 
 def _try_tesseract(image_bgr: np.ndarray, psm: int = 7) -> Optional[tuple[str, float, str]]:

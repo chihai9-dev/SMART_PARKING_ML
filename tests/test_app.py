@@ -85,6 +85,30 @@ class TestBackendConfidence(unittest.TestCase):
         self.assertIn("RandomForestClassifier", response_payload["algorithm_comparison"]["algorithms"])
         self.assertIn("KNeighborsClassifier", response_payload["algorithm_comparison"]["algorithms"])
 
+    def test_preview_plate_returns_segmented_characters_and_line_count(self):
+        plate_img = np.full((180, 260, 3), 245, dtype=np.uint8)
+        cv2.rectangle(plate_img, (4, 4), (255, 175), (20, 20, 20), 4)
+        for ch, x in [("5", 34), ("9", 76), ("B", 150), ("1", 198)]:
+            cv2.putText(plate_img, ch, (x, 72), cv2.FONT_HERSHEY_SIMPLEX, 1.8, (15, 15, 15), 5, cv2.LINE_AA)
+        for ch, x in [("1", 24), ("2", 68), ("3", 112), ("4", 164), ("5", 208)]:
+            cv2.putText(plate_img, ch, (x, 152), cv2.FONT_HERSHEY_SIMPLEX, 1.8, (15, 15, 15), 5, cv2.LINE_AA)
+        ok, buf = cv2.imencode(".jpg", plate_img)
+        self.assertTrue(ok)
+
+        resp = app.test_client().post(
+            "/api/preview-plate",
+            data={"image": (BytesIO(buf.tobytes()), "two_line.jpg")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.get_json()
+        self.assertEqual(body["line_count"], 2)
+        self.assertEqual(len(body["characters"]), 9)
+        self.assertEqual(body["plate"], "59B112345")
+        self.assertTrue(body["valid"])
+        self.assertTrue(body.get("char_annotated_jpeg_b64"))
+        self.assertTrue(all(c.get("crop_jpeg_b64") for c in body["characters"]))
+
 
 class TestPythonOpenApi(unittest.TestCase):
     def test_openapi_document_describes_all_python_api_routes(self):

@@ -208,6 +208,22 @@ OPENAPI_SPEC = {
                     },
                 ]
             },
+            "SegmentedCharacter": {
+                "type": "object",
+                "properties": {
+                    "position": {"type": "integer"},
+                    "order": {"type": "integer"},
+                    "row": {"type": "integer"},
+                    "col_in_row": {"type": "integer"},
+                    "char": {"type": "string"},
+                    "confidence": {"type": "number", "format": "float"},
+                    "raw_char": {"type": "string"},
+                    "raw_confidence": {"type": "number", "format": "float"},
+                    "constrained": {"type": "boolean"},
+                    "bbox": {"type": "array", "items": {"type": "integer"}},
+                    "crop_jpeg_b64": {"type": "string", "format": "byte"},
+                },
+            },
             "PlatePreview": {
                 "type": "object",
                 "properties": {
@@ -217,6 +233,12 @@ OPENAPI_SPEC = {
                     "confidence": {"type": "number", "format": "float"},
                     "engine": {"type": "string"},
                     "message": {"type": "string"},
+                    "line_count": {"type": "integer"},
+                    "characters": {
+                        "type": "array",
+                        "items": {"$ref": "#/components/schemas/SegmentedCharacter"},
+                    },
+                    "char_annotated_jpeg_b64": {"type": "string", "format": "byte", "nullable": True},
                     "plate_color": {"$ref": "#/components/schemas/PlateColor"},
                     "bbox": {"type": "array", "items": {"type": "number"}},
                     "crop_jpeg_b64": {"type": "string", "format": "byte"},
@@ -234,6 +256,7 @@ OPENAPI_SPEC = {
                             "image_path": {"type": "string"},
                             "crop_path": {"type": "string"},
                             "algorithm_comparison": {"type": "object", "nullable": True},
+                            "char_algorithm_comparison": {"type": "object", "nullable": True},
                         },
                     },
                 ]

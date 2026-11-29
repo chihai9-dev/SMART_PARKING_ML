@@ -1,0 +1,67 @@
+{
+  "feature_extractor": "HOG (32x32, cell=8x8, block=16x16, nbins=9 -> 324 dims)",
+  "evaluation_source": "real_dedup_stratified",
+  "num_classes": 31,
+  "classes": [
+    "0",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "K",
+    "L",
+    "M",
+    "N",
+    "P",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "X",
+    "Y",
+    "Z"
+  ],
+  "train_samples": 10460,
+  "test_samples": 1685,
+  "winner": "SVM_RBF",
+  "algorithms": {
+    "SVM_RBF": {
+      "accuracy": 0.94362,
+      "precision_macro": 0.945416,
+      "recall_macro": 0.94335,
+      "f1_macro": 0.943647,
+      "ms_per_char": 1.4834,
+      "train_seconds": 21.17
+    },
+    "RandomForest": {
+      "accuracy": 0.916914,
+      "precision_macro": 0.919329,
+      "recall_macro": 0.916612,
+      "f1_macro": 0.917179,
+      "ms_per_char": 0.0618,
+      "train_seconds": 6.54
+    },
+    "KNN": {
+      "accuracy": 0.906231,
+      "precision_macro": 0.909763,
+      "recall_macro": 0.906023,
+      "f1_macro": 0.906418,
+      "ms_per_char": 0.1743,
+      "train_seconds": 0.05
+    }
+  }
+}

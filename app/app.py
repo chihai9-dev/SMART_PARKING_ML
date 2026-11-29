@@ -56,6 +56,8 @@ SCAN_DIR.mkdir(parents=True, exist_ok=True)
 
 COLOR_MODEL_META_PATH = ROOT_DIR / "models" / "classification" / "model_metadata.json"
 ALGORITHM_COMPARISON_PATH = ROOT_DIR / "outputs" / "results" / "algorithm_comparison.json"
+CHAR_MODEL_META_PATH = ROOT_DIR / "models" / "classification" / "char_model_metadata.json"
+CHAR_COMPARISON_PATH = ROOT_DIR / "outputs" / "results" / "char_algorithm_comparison.json"
 color_model = load_color_model()
 knn_color_model = load_knn_model()
 
@@ -219,10 +221,16 @@ def openapi_json():
 
 @app.route("/api/model-info")
 def model_info():
+    char_meta = None
+    if CHAR_MODEL_META_PATH.is_file():
+        try:
+            char_meta = json.loads(CHAR_MODEL_META_PATH.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            char_meta = None
     if COLOR_MODEL_META_PATH.is_file():
         try:
             data = json.loads(COLOR_MODEL_META_PATH.read_text(encoding="utf-8"))
-            return jsonify({"status": "success", "model": data})
+            return jsonify({"status": "success", "model": data, "char_model": char_meta})
         except (OSError, json.JSONDecodeError) as exc:
             return jsonify({"status": "error", "message": str(exc)}), 500
     return jsonify({
@@ -264,6 +272,18 @@ def _read_algorithm_comparison():
         )
     except (OSError, json.JSONDecodeError) as exc:
         print("[Warning] Không đọc được báo cáo so sánh mô hình: {}".format(exc))
+        return None
+
+
+def _read_char_algorithm_comparison():
+    if not CHAR_COMPARISON_PATH.is_file():
+        return None
+    try:
+        return json.loads(
+            CHAR_COMPARISON_PATH.read_text(encoding="utf-8")
+        )
+    except (OSError, json.JSONDecodeError) as exc:
+        print("[Warning] Không đọc được báo cáo so sánh mô hình ký tự: {}".format(exc))
         return None
 
 
@@ -317,6 +337,8 @@ def scan_plate():
             "plate_color": plate_color,
             "extra": {
                 "bbox": ocr.get("bbox"),
+                "line_count": ocr.get("line_count", 0),
+                "char_count": len(ocr.get("characters") or []),
                 "raw_candidates": ocr.get("raw_candidates"),
                 "message": ocr.get("message"),
             },
@@ -377,6 +399,10 @@ def scan_plate():
                 "message": ocr.get("message"),
                 "plate_color": plate_color,
                 "algorithm_comparison": _read_algorithm_comparison(),
+                "char_algorithm_comparison": _read_char_algorithm_comparison(),
+                "line_count": ocr.get("line_count", 0),
+                "characters": ocr.get("characters", []),
+                "char_annotated_jpeg_b64": ocr.get("char_annotated_jpeg_b64"),
                 "raw_candidates": ocr.get("raw_candidates", []),
                 "bbox": ocr.get("bbox"),
                 "crop_jpeg_b64": ocr.get("crop_jpeg_b64"),
@@ -458,6 +484,9 @@ def preview_plate():
                 "engine": ocr.get("engine", "none"),
                 "message": ocr.get("message", ""),
                 "plate_color": plate_color,
+                "line_count": ocr.get("line_count", 0),
+                "characters": ocr.get("characters", []),
+                "char_annotated_jpeg_b64": ocr.get("char_annotated_jpeg_b64"),
                 "bbox": ocr.get("bbox"),
                 "annotated_jpeg_b64": ocr.get("annotated_jpeg_b64"),
                 "crop_jpeg_b64": ocr.get("crop_jpeg_b64"),

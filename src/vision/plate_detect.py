@@ -15,29 +15,39 @@ except ImportError:  # pragma: no cover
 from src.vision.preprocess import resize_max
 
 _yolo_session = None
+_yolo_cv2_net = None
 _yolo_loaded = False
 
 
-def _get_yolo_session():
-    """Tải ONNX session cho mô hình YOLOv8 phát hiện biển số."""
-    global _yolo_session, _yolo_loaded
+def _get_yolo_backend():
+    """Tải mô hình YOLOv8 ONNX phát hiện biển số (ưu tiên onnxruntime, tự động fallback sang cv2.dnn)."""
+    global _yolo_session, _yolo_cv2_net, _yolo_loaded
     if _yolo_loaded:
-        return _yolo_session
+        return _yolo_session, _yolo_cv2_net
     _yolo_loaded = True
+    model_path = Path(__file__).resolve().parents[2] / "models" / "vision" / "best.onnx"
+    if not model_path.exists():
+        return None, None
     try:
         import onnxruntime as ort
-        model_path = Path(__file__).resolve().parents[2] / "models" / "vision" / "best.onnx"
-        if model_path.exists():
-            _yolo_session = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
+
+        _yolo_session = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
+        return _yolo_session, None
     except Exception:
         _yolo_session = None
-    return _yolo_session
+
+    if cv2 is not None and hasattr(cv2, "dnn"):
+        try:
+            _yolo_cv2_net = cv2.dnn.readNetFromONNX(str(model_path))
+        except Exception:
+            _yolo_cv2_net = None
+    return _yolo_session, _yolo_cv2_net
 
 
 def _detect_yolo_plates(image: np.ndarray, conf_thresh: float = 0.35) -> list[dict[str, Any]]:
     """Dùng mô hình YOLO ONNX để định vị biển số nhanh và chính xác."""
-    session = _get_yolo_session()
-    if session is None or cv2 is None:
+    session, cv2_net = _get_yolo_backend()
+    if (session is None and cv2_net is None) or cv2 is None:
         return []
     try:
         h, w = image.shape[:2]
@@ -48,7 +58,11 @@ def _detect_yolo_plates(image: np.ndarray, conf_thresh: float = 0.35) -> list[di
         canvas[:nh, :nw] = resized
 
         blob = cv2.dnn.blobFromImage(canvas, 1.0 / 255.0, (640, 640), swapRB=True)
-        outputs = session.run(None, {"images": blob})[0]
+        if session is not None:
+            outputs = session.run(None, {"images": blob})[0]
+        else:
+            cv2_net.setInput(blob)
+            outputs = cv2_net.forward()
         preds = outputs[0].T  # shape [8400, 5]
 
         boxes, scores = [], []

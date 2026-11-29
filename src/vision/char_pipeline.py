@@ -1,4 +1,4 @@
-"""Pipeline tự xây: YOLOv8n cắt ký tự → HOG + SVM phân loại → Ghép biển số VN."""
+"""Pipeline tự xây: Cắt ảnh biển số thành từng ảnh ký tự → Sắp xếp 1–2 dòng từ trên xuống → HOG + SVM."""
 
 from __future__ import annotations
 
@@ -34,6 +34,8 @@ class CharDetection:
     h: float
     det_conf: float
     crop: np.ndarray
+    row: int = 1
+    col: int = 1
 
 
 def _compute_iou(box_a: Sequence[int], box_b: Sequence[int]) -> float:
@@ -52,18 +54,28 @@ def _compute_iou(box_a: Sequence[int], box_b: Sequence[int]) -> float:
 
 def deduplicate_char_boxes(
     detections: list[CharDetection],
-    iou_thresh: float = 0.45,
+    iou_thresh: float = 0.42,
 ) -> list[CharDetection]:
-    """Khử box ký tự trùng nhau, giữ box có độ tin cậy cao hơn."""
-    ordered = sorted(detections, key=lambda d: d.det_conf, reverse=True)
+    """Khử box ký tự trùng nhau hoặc nằm lọt bên trong nhau, giữ box tin cậy cao hơn."""
+    ordered = sorted(detections, key=lambda d: (d.det_conf, d.w * d.h), reverse=True)
     kept: list[CharDetection] = []
     for det in ordered:
         is_dup = False
+        ax, ay, aw, ah = det.bbox
+        a_area = max(aw * ah, 1)
         for existing in kept:
             if _compute_iou(det.bbox, existing.bbox) >= iou_thresh:
                 is_dup = True
                 break
-            # Kiểm tra thêm khoảng cách tâm quá gần (cùng 1 ký tự nhưng box lệch nhẹ)
+            bx, by, bw, bh = existing.bbox
+            inter_w = max(0, min(ax + aw, bx + bw) - max(ax, bx))
+            inter_h = max(0, min(ay + ah, by + bh) - max(ay, by))
+            inter = inter_w * inter_h
+            b_area = max(bw * bh, 1)
+            # Một box nằm lọt > 72% diện tích trong box kia (VD lỗ bên trong số 0, 8, B)
+            if inter / float(min(a_area, b_area)) >= 0.72:
+                is_dup = True
+                break
             dx = abs(det.cx - existing.cx)
             dy = abs(det.cy - existing.cy)
             min_w = min(det.w, existing.w)
@@ -76,37 +88,93 @@ def deduplicate_char_boxes(
     return kept
 
 
+def _estimate_plate_slope(detections: Sequence[CharDetection]) -> float:
+    """Ước lượng độ dốc nghiêng ngang a = dy/dx của dòng chữ từ các cặp ký tự lân cận cùng hàng."""
+    if len(detections) < 3:
+        return 0.0
+    med_w = float(np.median([d.w for d in detections]))
+    med_h = float(np.median([d.h for d in detections]))
+    if med_w <= 1.0 or med_h <= 1.0:
+        return 0.0
+
+    slopes: list[float] = []
+    by_x = sorted(detections, key=lambda d: d.cx)
+    n = len(by_x)
+    for i in range(n):
+        for j in range(i + 1, n):
+            dx = by_x[j].cx - by_x[i].cx
+            if dx < 0.45 * med_w:
+                continue
+            if dx > 2.8 * med_w:
+                break
+            dy = by_x[j].cy - by_x[i].cy
+            # Loại bỏ cặp nhảy khác dòng trên biển 2 dòng (khác dòng thường |dy| > 0.85 * med_h)
+            if abs(dy) <= 0.62 * med_h:
+                slope = dy / dx
+                if abs(slope) <= 0.45:
+                    slopes.append(float(slope))
+
+    if len(slopes) < 2:
+        return 0.0
+    return float(np.clip(np.median(slopes), -0.42, 0.42))
+
+
 def sort_characters_vn_plate(
     detections: list[CharDetection],
 ) -> tuple[list[CharDetection], int]:
-    """Sắp xếp danh sách box ký tự theo đúng thứ tự đọc biển số VN (1 dòng hoặc 2 dòng).
+    """Sắp xếp danh sách ký tự theo đúng thứ tự đọc biển số VN từ trên xuống, trái sang phải.
 
-    Thuật toán:
-    - Nếu chênh lệch trục y giữa các tâm ký tự nhỏ hơn 0.65 * median(h) → biển 1 dòng,
-      sắp xếp trực tiếp theo tọa độ cx tăng dần.
-    - Nếu lớn hơn → chạy K-Means 1D (k=2) trên tọa độ cy để tách chuẩn hàng trên và
-      hàng dưới (chịu được biển bị nghiêng nhẹ), sau đó sắp xếp từng hàng theo cx tăng dần.
+    Xử lý đồng thời biển 1 dòng (ô tô dài) và biển 2 dòng (xe máy / ô tô vuông), kể cả khi nghiêng:
+    1. Ước lượng độ dốc dòng chữ `slope` từ các cặp ký tự kề nhau để bù góc nghiêng:
+       `y_corr = cy - slope * (cx - mean_cx)`.
+    2. Nếu độ trải `max(y_corr) - min(y_corr) < 0.60 * median(h)` → biển 1 dòng, sắp xếp trái → phải.
+    3. Ngược lại → phân cụm K-Means 1D (k=2) trên `y_corr` để tách Dòng 1 (trên) và Dòng 2 (dưới),
+       sắp xếp từng dòng từ trái sang phải rồi nối `Dòng 1 + Dòng 2`.
     """
-    if len(detections) <= 1:
-        return list(detections), 1 if detections else 0
+    if not detections:
+        return [], 0
+    if len(detections) == 1:
+        only = detections[0]
+        only.row = 1
+        only.col = 1
+        return [only], 1
 
     heights = np.array([d.h for d in detections], dtype=np.float32)
     median_h = float(np.median(heights)) if heights.size else 1.0
+    xs = np.array([d.cx for d in detections], dtype=np.float32)
     ys = np.array([d.cy for d in detections], dtype=np.float32)
-    y_span = float(np.max(ys) - np.min(ys))
+    mean_x = float(np.mean(xs))
+    mean_y = float(np.mean(ys))
 
-    if y_span < 0.65 * median_h or len(detections) < 4:
-        return sorted(detections, key=lambda d: d.cx), 1
+    slope = _estimate_plate_slope(detections)
+    y_corr = ys - slope * (xs - mean_x)
+    x_proj = xs + slope * (ys - mean_y)
 
-    # K-Means 1D (k=2) đơn giản, xác định (deterministic) khởi tạo bằng min và max cy
-    c_top = float(np.min(ys))
-    c_bot = float(np.max(ys))
+    def _finalize_single_line(items: Sequence[CharDetection]) -> tuple[list[CharDetection], int]:
+        pairs = sorted(
+            zip(items, x_proj.tolist()),
+            key=lambda pair: pair[1],
+        )
+        ordered_single: list[CharDetection] = []
+        for col_idx, (det, _) in enumerate(pairs, start=1):
+            det.row = 1
+            det.col = col_idx
+            ordered_single.append(det)
+        return ordered_single, 1
+
+    y_span = float(np.max(y_corr) - np.min(y_corr))
+    if y_span < 0.60 * median_h or len(detections) < 4:
+        return _finalize_single_line(detections)
+
+    # K-Means 1D (k=2) xác định trên tọa độ y đã bù góc nghiêng
+    c_top = float(np.min(y_corr))
+    c_bot = float(np.max(y_corr))
     for _ in range(15):
-        assign_top = np.abs(ys - c_top) <= np.abs(ys - c_bot)
+        assign_top = np.abs(y_corr - c_top) <= np.abs(y_corr - c_bot)
         if not np.any(assign_top) or np.all(assign_top):
             break
-        new_top = float(np.mean(ys[assign_top]))
-        new_bot = float(np.mean(ys[~assign_top]))
+        new_top = float(np.mean(y_corr[assign_top]))
+        new_bot = float(np.mean(y_corr[~assign_top]))
         if abs(new_top - c_top) < 1e-3 and abs(new_bot - c_bot) < 1e-3:
             c_top, c_bot = new_top, new_bot
             break
@@ -115,34 +183,443 @@ def sort_characters_vn_plate(
     if c_top > c_bot:
         c_top, c_bot = c_bot, c_top
 
-    # Chỉ coi là 2 dòng nếu khoảng cách 2 tâm hàng đủ lớn
-    if (c_bot - c_top) < 0.65 * median_h:
-        return sorted(detections, key=lambda d: d.cx), 1
+    if (c_bot - c_top) < 0.60 * median_h:
+        return _finalize_single_line(detections)
+
+    top_pairs: list[tuple[CharDetection, float]] = []
+    bottom_pairs: list[tuple[CharDetection, float]] = []
+    for det, yc, xp in zip(detections, y_corr.tolist(), x_proj.tolist()):
+        if abs(yc - c_top) <= abs(yc - c_bot):
+            top_pairs.append((det, xp))
+        else:
+            bottom_pairs.append((det, xp))
+
+    if len(top_pairs) < 2 or len(bottom_pairs) < 2:
+        return _finalize_single_line(detections)
+
+    top_pairs.sort(key=lambda pair: pair[1])
+    bottom_pairs.sort(key=lambda pair: pair[1])
 
     top_row: list[CharDetection] = []
+    for col_idx, (det, _) in enumerate(top_pairs, start=1):
+        det.row = 1
+        det.col = col_idx
+        top_row.append(det)
+
     bottom_row: list[CharDetection] = []
-    for det in detections:
-        if abs(det.cy - c_top) <= abs(det.cy - c_bot):
-            top_row.append(det)
-        else:
-            bottom_row.append(det)
+    for col_idx, (det, _) in enumerate(bottom_pairs, start=1):
+        det.row = 2
+        det.col = col_idx
+        bottom_row.append(det)
 
-    # Tránh tách nhầm khi một hàng chỉ có 1 ký tự nhiễu
-    if len(top_row) < 2 or len(bottom_row) < 2:
-        return sorted(detections, key=lambda d: d.cx), 1
-
-    top_row.sort(key=lambda d: d.cx)
-    bottom_row.sort(key=lambda d: d.cx)
     return top_row + bottom_row, 2
 
 
-def _allowed_charset_for_position(pos: int, total_len: int) -> Optional[set[str]]:
-    """Trả về tập ký tự hợp lệ theo quy tắc vị trí biển số Việt Nam.
+def _split_wide_component(
+    binary_roi: np.ndarray,
+    bx: int,
+    by: int,
+    bw: int,
+    bh: int,
+    expected_char_w: float,
+) -> list[tuple[int, int, int, int]]:
+    """Tách thành phần liên thông bị dính ngang (2–3 ký tự chạm nhau) tại thung lũng nét dọc."""
+    n_parts = int(round(bw / max(expected_char_w, 6.0)))
+    n_parts = max(1, min(n_parts, 3))
+    if n_parts == 1 or bw < 14:
+        return [(bx, by, bw, bh)]
 
-    - Vị trí 0, 1: Mã tỉnh/thành (luôn là chữ số 0-9).
-    - Vị trí 2: Seri chữ (luôn là chữ cái A-Z).
-    - 4 ký tự cuối (khi tổng độ dài >= 7): Dãy số đăng ký (luôn là chữ số 0-9).
-    - Vị trí 3 (khi tổng độ dài 8 hoặc 9): Có thể là chữ (51LD12345) hoặc số (59B112345).
+    col_proj = np.sum(binary_roi > 0, axis=0).astype(np.float32)
+    if col_proj.size < n_parts * 4:
+        return [(bx, by, bw, bh)]
+
+    cuts: list[int] = [0]
+    for k in range(1, n_parts):
+        ideal = int(round(k * bw / float(n_parts)))
+        win = max(2, int(round(bw * 0.16)))
+        lo = max(cuts[-1] + 3, ideal - win)
+        hi = min(bw - 3, ideal + win)
+        if lo >= hi:
+            cuts.append(ideal)
+            continue
+        valley_rel = int(np.argmin(col_proj[lo:hi]))
+        valley_idx = lo + valley_rel
+        # Chỉ cắt nếu tại thung lũng mật độ nét thực sự thấp hơn trung bình đáng kể
+        if col_proj[valley_idx] <= 0.72 * float(np.mean(col_proj)):
+            cuts.append(valley_idx)
+        else:
+            return [(bx, by, bw, bh)]
+    cuts.append(bw)
+
+    sub_boxes: list[tuple[int, int, int, int]] = []
+    for x_start, x_end in zip(cuts[:-1], cuts[1:]):
+        sw = x_end - x_start
+        if sw < 3:
+            continue
+        sub = binary_roi[:, x_start:x_end]
+        ys = np.where(np.sum(sub > 0, axis=1) > 0)[0]
+        if ys.size >= 3:
+            sy0, sy1 = int(ys[0]), int(ys[-1]) + 1
+            sub_boxes.append((bx + x_start, by + sy0, sw, max(4, sy1 - sy0)))
+        else:
+            sub_boxes.append((bx + x_start, by, sw, bh))
+    return sub_boxes or [(bx, by, bw, bh)]
+
+
+def _deskew_plate_if_tilted(plate_bgr: np.ndarray) -> np.ndarray:
+    """Tự động xoay thẳng ảnh biển số nếu phát hiện khung nền sáng của biển bị nghiêng (2.5° – 24°)."""
+    if cv2 is None or plate_bgr is None or plate_bgr.size == 0:
+        return plate_bgr
+    h, w = plate_bgr.shape[:2]
+    if h < 24 or w < 36:
+        return plate_bgr
+
+    gray = cv2.cvtColor(plate_bgr, cv2.COLOR_BGR2GRAY)
+    blur = cv2.GaussianBlur(gray, (5, 5), 0)
+    _, bright = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    k = max(5, (min(h, w) // 8) | 1)
+    closed = cv2.morphologyEx(
+        bright, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (k, k))
+    )
+    contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return plate_bgr
+
+    largest = max(contours, key=cv2.contourArea)
+    if cv2.contourArea(largest) < 0.32 * (h * w):
+        return plate_bgr
+
+    (_, _), (rw, rh), angle = cv2.minAreaRect(largest)
+    if rw <= 1 or rh <= 1:
+        return plate_bgr
+    if rw < rh:
+        angle += 90.0
+    if angle > 45.0:
+        angle -= 90.0
+    if angle < -45.0:
+        angle += 90.0
+
+    if not (2.5 <= abs(angle) <= 24.0):
+        return plate_bgr
+
+    center = (w / 2.0, h / 2.0)
+    rot_mat = cv2.getRotationMatrix2D(center, angle, 1.0)
+    return cv2.warpAffine(
+        plate_bgr,
+        rot_mat,
+        (w, h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+
+
+def _extract_candidates_from_binary(
+    binary: np.ndarray,
+    work_w: int,
+    work_h: int,
+) -> list[tuple[int, int, int, int, float]]:
+    """Lọc các connected components có hình thái giống ký tự biển số từ một mặt nạ nhị phân."""
+    if cv2 is None:
+        return []
+
+    aspect_plate = work_w / float(max(work_h, 1))
+    min_h_ratio = 0.16
+    max_h_ratio = 0.90 if aspect_plate >= 2.4 else 0.62
+
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
+    raw_boxes: list[tuple[int, int, int, int, float]] = []
+
+    for lbl in range(1, num_labels):
+        bx = int(stats[lbl, cv2.CC_STAT_LEFT])
+        by = int(stats[lbl, cv2.CC_STAT_TOP])
+        bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
+        bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+        area = int(stats[lbl, cv2.CC_STAT_AREA])
+
+        rh = bh / float(work_h)
+        rw = bw / float(work_w)
+        if not (min_h_ratio <= rh <= max_h_ratio):
+            continue
+        if rw < 0.012 or rw > 0.46:
+            continue
+
+        # Loại bỏ khung viền biển số chạm sát nhiều cạnh ngoài
+        touches = (
+            int(bx <= 1)
+            + int(by <= 1)
+            + int(bx + bw >= work_w - 1)
+            + int(by + bh >= work_h - 1)
+        )
+        if touches >= 2:
+            continue
+
+        cx = bx + bw / 2.0
+        cy = by + bh / 2.0
+        if cx < 0.045 * work_w or cx > 0.955 * work_w or cy < 0.05 * work_h or cy > 0.95 * work_h:
+            continue
+
+        char_ar = bw / float(max(bh, 1))
+        fill_ratio = area / float(max(bw * bh, 1))
+        if char_ar < 0.11 or char_ar > 2.35:
+            continue
+        if fill_ratio < 0.12 or fill_ratio > 0.90:
+            continue
+
+        # Nếu 2 ký tự dính nhau (char_ar > 0.92), thử tách tại thung lũng dọc
+        if char_ar > 0.92:
+            comp_mask = (labels[by : by + bh, bx : bx + bw] == lbl).astype(np.uint8) * 255
+            expected_w = 0.48 * bh
+            parts = _split_wide_component(comp_mask, bx, by, bw, bh, expected_w)
+            for sx, sy, sw, sh in parts:
+                s_ar = sw / float(max(sh, 1))
+                if 0.11 <= s_ar <= 0.98 and (sh / float(work_h)) >= min_h_ratio * 0.85:
+                    raw_boxes.append((sx, sy, sw, sh, 0.84))
+        else:
+            ar_score = 1.0 - min(abs(char_ar - 0.48) / 0.65, 0.45)
+            raw_boxes.append((bx, by, bw, bh, float(np.clip(ar_score, 0.55, 0.98))))
+
+    if not raw_boxes:
+        return []
+
+    # Lọc đồng nhất chiều cao: trên cùng 1 biển số, các ký tự có chiều cao xấp xỉ nhau;
+    # dấu gạch ngang '-', dấu chấm '.' và đinh ốc có chiều cao nhỏ hơn hẳn median_h.
+    best_cluster: list[tuple[int, int, int, int, float]] = []
+    for ref in raw_boxes:
+        ref_h = ref[3]
+        cluster = [
+            b
+            for b in raw_boxes
+            if 0.68 * ref_h <= b[3] <= 1.42 * ref_h and b[2] <= 1.05 * ref_h
+        ]
+        if len(cluster) > len(best_cluster):
+            best_cluster = cluster
+
+    if not best_cluster:
+        return []
+
+    med_h = float(np.median([b[3] for b in best_cluster]))
+    filtered = [
+        b
+        for b in best_cluster
+        if 0.68 * med_h <= b[3] <= 1.40 * med_h and b[2] <= 1.05 * med_h
+    ]
+    return filtered
+
+
+def _score_segmentation_pass(dets: list[CharDetection], plate_w: int, plate_h: int) -> float:
+    """Chấm điểm một phương án tách ký tự dựa trên số lượng ký tự biển VN (7–9) và độ đều."""
+    n = len(dets)
+    if n == 0:
+        return -10.0
+
+    # Biển số Việt Nam phổ biến có 7, 8 hoặc 9 ký tự
+    if n in (8, 9):
+        count_score = 5.0
+    elif n == 7:
+        count_score = 4.2
+    elif n in (6, 10):
+        count_score = 2.0
+    elif 4 <= n <= 12:
+        count_score = 0.6
+    else:
+        count_score = -2.0
+
+    hs = np.array([d.h for d in dets], dtype=np.float32)
+    h_cv = float(np.std(hs) / max(float(np.mean(hs)), 1.0))
+    uniformity_score = max(0.0, 1.5 - 3.0 * h_cv)
+
+    ordered, line_count = sort_characters_vn_plate(list(dets))
+    layout_bonus = 0.0
+    aspect = plate_w / float(max(plate_h, 1))
+    if line_count == 2 and aspect < 2.5:
+        top_n = sum(1 for d in ordered if d.row == 1)
+        bot_n = sum(1 for d in ordered if d.row == 2)
+        if top_n in (3, 4) and bot_n in (4, 5):
+            layout_bonus = 2.2
+    elif line_count == 1 and aspect >= 2.2 and n in (7, 8, 9):
+        layout_bonus = 2.0
+
+    return count_score + uniformity_score + layout_bonus
+
+
+def segment_characters_opencv(
+    plate_bgr: np.ndarray,
+    pad_ratio: float = 0.06,
+) -> list[CharDetection]:
+    """Tách ảnh vùng biển số thành danh sách từng ảnh ký tự riêng biệt bằng đa tầng hình thái học."""
+    if cv2 is None or plate_bgr is None or plate_bgr.size == 0:
+        return []
+
+    orig_h, orig_w = plate_bgr.shape[:2]
+    if orig_h < 12 or orig_w < 24:
+        return []
+
+    aspect = orig_w / float(max(orig_h, 1))
+    target_h = 120 if aspect >= 2.4 else 170
+    scale = target_h / float(orig_h)
+    work_w = max(32, int(round(orig_w * scale)))
+    work_h = max(24, int(round(orig_h * scale)))
+    interp = cv2.INTER_CUBIC if scale > 1.0 else cv2.INTER_AREA
+    work_bgr = cv2.resize(plate_bgr, (work_w, work_h), interpolation=interp)
+
+    gray = cv2.cvtColor(work_bgr, cv2.COLOR_BGR2GRAY)
+    clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(6, 6)).apply(gray)
+    smooth = cv2.bilateralFilter(clahe, 5, 35, 35)
+
+    # Khử viền khung ngoài mảnh (2% và 5.5% sát mép) để cắt cầu nối giữa chữ và ốc vít/khung biển số
+    border_x = max(1, int(round(work_w * 0.018)))
+    border_y = max(1, int(round(work_h * 0.025)))
+    deep_bx = max(2, int(round(work_w * 0.038)))
+    deep_by = max(2, int(round(work_h * 0.058)))
+
+    def _trim_outer_frame(mask: np.ndarray, bx_pad: int = border_x, by_pad: int = border_y) -> np.ndarray:
+        out = mask.copy()
+        out[:by_pad, :] = 0
+        out[-by_pad:, :] = 0
+        out[:, :bx_pad] = 0
+        out[:, -bx_pad:] = 0
+        return out
+
+    # 5 phép nhị phân hóa bổ trợ nhau (chịu bóng đổ, ốc vít chạm đầu chữ, và nền trắng/vàng)
+    adapt_1 = cv2.adaptiveThreshold(
+        smooth, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 29, 8
+    )
+    adapt_2 = cv2.adaptiveThreshold(
+        smooth, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 21, 12
+    )
+    adapt_deep = cv2.morphologyEx(
+        _trim_outer_frame(adapt_1, deep_bx, deep_by),
+        cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2)),
+    )
+
+    bh_ksize = max(15, (work_h // 5) | 1)
+    bh_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (bh_ksize, bh_ksize))
+    blackhat = cv2.morphologyEx(clahe, cv2.MORPH_BLACKHAT, bh_kernel)
+    _, bh_otsu = cv2.threshold(blackhat, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+    inner = smooth[border_y : work_h - border_y, border_x : work_w - border_x]
+    otsu_full = np.zeros_like(smooth)
+    if inner.size > 0:
+        _, inner_bin = cv2.threshold(inner, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        otsu_full[border_y : work_h - border_y, border_x : work_w - border_x] = inner_bin
+
+    passes = [
+        _trim_outer_frame(adapt_1),
+        _trim_outer_frame(adapt_2),
+        adapt_deep,
+        _trim_outer_frame(bh_otsu),
+        otsu_full,
+    ]
+
+    best_dets: list[CharDetection] = []
+    best_score = -1e9
+
+    for binary_mask in passes:
+        raw_boxes = _extract_candidates_from_binary(binary_mask, work_w, work_h)
+        pass_dets: list[CharDetection] = []
+        for bx, by, bw, bh, score in raw_boxes:
+            # Quy đổi tọa độ về ảnh crop biển số gốc
+            ox = bx / scale
+            oy = by / scale
+            ow = bw / scale
+            oh = bh / scale
+            pad_x = max(1, int(round(ow * pad_ratio)))
+            pad_y = max(1, int(round(oh * pad_ratio)))
+            x0 = max(0, int(round(ox)) - pad_x)
+            y0 = max(0, int(round(oy)) - pad_y)
+            x1 = min(orig_w, int(round(ox + ow)) + pad_x)
+            y1 = min(orig_h, int(round(oy + oh)) + pad_y)
+            crop = plate_bgr[y0:y1, x0:x1]
+            if crop.size == 0 or (x1 - x0) < 2 or (y1 - y0) < 5:
+                continue
+            pass_dets.append(
+                CharDetection(
+                    bbox=[int(x0), int(y0), int(x1 - x0), int(y1 - y0)],
+                    cx=float(ox + ow / 2.0),
+                    cy=float(oy + oh / 2.0),
+                    w=float(ow),
+                    h=float(oh),
+                    det_conf=float(score),
+                    crop=crop,
+                )
+            )
+        pass_dets = deduplicate_char_boxes(pass_dets, iou_thresh=0.40)
+        pass_score = _score_segmentation_pass(pass_dets, orig_w, orig_h)
+        if pass_score > best_score:
+            best_score = pass_score
+            best_dets = pass_dets
+
+    return best_dets
+
+
+def _prune_row_outliers(
+    ordered: list[CharDetection],
+    line_count: int,
+) -> tuple[list[CharDetection], int]:
+    """Loại bỏ nhiễu rìa ngoài nếu một dòng thừa quá số ký tự tối đa hợp lệ của biển số VN."""
+    if line_count == 2:
+        row1 = [d for d in ordered if d.row == 1]
+        row2 = [d for d in ordered if d.row == 2]
+        med_h = float(np.median([d.h for d in ordered])) if ordered else 1.0
+
+        def _edge_penalty(item: CharDetection, med_h: float, plate_w: int) -> float:
+            pen = abs(item.h - med_h) / max(med_h, 1.0) + (1.0 - item.det_conf)
+            if plate_w > 0 and (item.cx < 0.08 * plate_w or item.cx > 0.92 * plate_w):
+                pen += 0.85
+            if (item.w / max(item.h, 1.0)) < 0.22:
+                pen += 0.35
+            return pen
+
+        def _trim_row(row_items: list[CharDetection], max_len: int) -> list[CharDetection]:
+            items = list(row_items)
+            pw = max((int(d.bbox[0] + d.bbox[2]) for d in ordered), default=0)
+            while len(items) > max_len:
+                left_pen = _edge_penalty(items[0], med_h, pw)
+                right_pen = _edge_penalty(items[-1], med_h, pw)
+                if left_pen >= right_pen:
+                    items.pop(0)
+                else:
+                    items.pop()
+            for idx, d in enumerate(items, start=1):
+                d.col = idx
+            return items
+
+        row1 = _trim_row(row1, 4)
+        row2 = _trim_row(row2, 5)
+        return row1 + row2, 2
+
+    if line_count == 1 and len(ordered) > 9:
+        med_h = float(np.median([d.h for d in ordered]))
+        items = list(ordered)
+        while len(items) > 9:
+            left_pen = abs(items[0].h - med_h) / max(med_h, 1.0) + (1.0 - items[0].det_conf)
+            right_pen = abs(items[-1].h - med_h) / max(med_h, 1.0) + (1.0 - items[-1].det_conf)
+            if left_pen >= right_pen:
+                items.pop(0)
+            else:
+                items.pop()
+        for idx, d in enumerate(items, start=1):
+            d.col = idx
+        return items, 1
+
+    return ordered, line_count
+
+
+def _allowed_charset_for_position(
+    pos: int,
+    total_len: int,
+    row: Optional[int] = None,
+    line_count: int = 1,
+) -> Optional[set[str]]:
+    """Trả về tập ký tự hợp lệ theo quy tắc vị trí & dòng của biển số Việt Nam.
+
+    - Vị trí 0, 1 (đầu Dòng 1): Mã tỉnh/thành → luôn là chữ số 0-9.
+    - Vị trí 2 (ký tự thứ 3 Dòng 1): Seri chữ → luôn là chữ cái VN_LETTERS.
+    - Biển 2 dòng (`line_count == 2`): Toàn bộ ký tự ở Dòng 2 (`row == 2`) luôn là chữ số 0-9.
+    - Biển 1 dòng (`line_count == 1`):
+        + Tổng >= 9 ký tự: 5 ký tự cuối luôn là chữ số 0-9.
+        + Tổng 7–8 ký tự: 4 ký tự cuối luôn là chữ số 0-9.
     """
     if total_len < 6:
         return None
@@ -150,6 +627,10 @@ def _allowed_charset_for_position(pos: int, total_len: int) -> Optional[set[str]
         return VN_DIGITS
     if pos == 2:
         return VN_LETTERS
+    if line_count == 2 and row == 2:
+        return VN_DIGITS
+    if total_len >= 9 and pos >= total_len - 5:
+        return VN_DIGITS
     if total_len >= 7 and pos >= total_len - 4:
         return VN_DIGITS
     return None
@@ -158,8 +639,10 @@ def _allowed_charset_for_position(pos: int, total_len: int) -> Optional[set[str]
 def decode_plate_with_constraints(
     prob_matrix: np.ndarray,
     classes: Sequence[str],
+    rows: Optional[Sequence[int]] = None,
+    line_count: int = 1,
 ) -> tuple[str, float, list[dict[str, Any]]]:
-    """Constrained Decoding: chọn ký tự có xác suất cao nhất thỏa luật vị trí biển VN."""
+    """Constrained Decoding: chọn ký tự có xác suất cao nhất thỏa luật vị trí & dòng biển số VN."""
     class_list = [str(c).upper() for c in classes]
     total = len(prob_matrix)
     chosen_chars: list[str] = []
@@ -171,15 +654,14 @@ def decode_plate_with_constraints(
         raw_char = class_list[raw_best_idx]
         raw_conf = float(probs[raw_best_idx])
 
-        allowed = _allowed_charset_for_position(idx, total)
+        row_num = int(rows[idx]) if rows is not None and idx < len(rows) else 1
+        allowed = _allowed_charset_for_position(idx, total, row=row_num, line_count=line_count)
         final_char = raw_char
         final_conf = raw_conf
         constrained = False
 
         if allowed is not None and raw_char not in allowed:
-            candidate_indices = [
-                i for i, ch in enumerate(class_list) if ch in allowed
-            ]
+            candidate_indices = [i for i, ch in enumerate(class_list) if ch in allowed]
             if candidate_indices:
                 best_allowed_idx = max(candidate_indices, key=lambda i: probs[i])
                 final_char = class_list[best_allowed_idx]
@@ -189,6 +671,8 @@ def decode_plate_with_constraints(
         chosen_chars.append(final_char)
         char_details.append({
             "position": idx,
+            "order": idx + 1,
+            "row": row_num,
             "char": final_char,
             "confidence": round(final_conf, 4),
             "raw_char": raw_char,
@@ -205,8 +689,62 @@ def decode_plate_with_constraints(
     return plate, round(mean_conf, 4), char_details
 
 
+def annotate_plate_characters(
+    plate_bgr: np.ndarray,
+    characters: Sequence[dict[str, Any]],
+) -> np.ndarray:
+    """Vẽ khung từng ký tự và số thứ tự đọc 1..N (màu phân biệt Dòng 1 / Dòng 2) lên ảnh biển số."""
+    if cv2 is None or plate_bgr is None or plate_bgr.size == 0:
+        return plate_bgr
+
+    h, w = plate_bgr.shape[:2]
+    target_w = max(w, 380)
+    scale = target_w / float(max(w, 1))
+    vis_w = max(1, int(round(w * scale)))
+    vis_h = max(1, int(round(h * scale)))
+    vis = cv2.resize(
+        plate_bgr,
+        (vis_w, vis_h),
+        interpolation=cv2.INTER_CUBIC if scale > 1.0 else cv2.INTER_AREA,
+    )
+
+    for item in characters:
+        bbox = item.get("bbox")
+        if not bbox or len(bbox) != 4:
+            continue
+        x0 = int(round(bbox[0] * scale))
+        y0 = int(round(bbox[1] * scale))
+        bw = int(round(bbox[2] * scale))
+        bh = int(round(bbox[3] * scale))
+        row_num = int(item.get("row", 1))
+        order_num = int(item.get("order", int(item.get("position", 0)) + 1))
+        ch = str(item.get("char", ""))
+
+        # Dòng 1: Xanh dương đậm / Cyan; Dòng 2: Xanh lá ngọc
+        color = (235, 110, 20) if row_num == 1 else (40, 185, 65)
+        cv2.rectangle(vis, (x0, y0), (x0 + bw, y0 + bh), color, 2)
+
+        badge_text = f"{order_num}:{ch}"
+        font_scale = max(0.38, min(0.56, vis_h / 320.0))
+        (tw, th), _ = cv2.getTextSize(badge_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1)
+        by0 = max(0, y0 - th - 6)
+        cv2.rectangle(vis, (x0, by0), (min(vis_w - 1, x0 + tw + 6), by0 + th + 5), color, -1)
+        cv2.putText(
+            vis,
+            badge_text,
+            (x0 + 3, by0 + th + 2),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            font_scale,
+            (255, 255, 255),
+            1,
+            cv2.LINE_AA,
+        )
+
+    return vis
+
+
 class CustomCharALPR:
-    """Pipeline nhận diện biển số tự xây: YOLOv8n (cắt ký tự) + HOG & SVM (đọc ký tự)."""
+    """Pipeline nhận diện biển số tự xây: Tách từng ảnh ký tự + Sắp xếp 1–2 dòng + HOG & SVM."""
 
     def __init__(
         self,
@@ -218,49 +756,60 @@ class CustomCharALPR:
         self.svm_model_path = Path(svm_model_path)
         self.input_size = input_size
         self._yolo_session = None
+        self._yolo_cv2_net = None
         self._yolo_input_name = "images"
         self._svm_model = None
         self._loaded = False
 
     def _ensure_loaded(self) -> bool:
         if self._loaded:
-            return self._yolo_session is not None and self._svm_model is not None
+            return self._svm_model is not None
         self._loaded = True
 
-        if not self.yolo_onnx_path.exists() or not self.svm_model_path.exists():
+        if not self.svm_model_path.exists():
             return False
 
         try:
-            import onnxruntime as ort
-
-            self._yolo_session = ort.InferenceSession(
-                str(self.yolo_onnx_path),
-                providers=["CPUExecutionProvider"],
-            )
-            inp = self._yolo_session.get_inputs()[0]
-            self._yolo_input_name = inp.name
-            if len(inp.shape) == 4 and isinstance(inp.shape[2], int) and inp.shape[2] > 0:
-                self.input_size = int(inp.shape[2])
             self._svm_model = joblib.load(self.svm_model_path)
-            return True
         except Exception:
-            self._yolo_session = None
             self._svm_model = None
             return False
+
+        # Mô hình YOLO tách ký tự là tùy chọn nâng cao; nếu chưa có sẽ dùng bộ tách đa tầng OpenCV
+        if self.yolo_onnx_path.exists():
+            try:
+                import onnxruntime as ort
+
+                self._yolo_session = ort.InferenceSession(
+                    str(self.yolo_onnx_path),
+                    providers=["CPUExecutionProvider"],
+                )
+                inp = self._yolo_session.get_inputs()[0]
+                self._yolo_input_name = inp.name
+                if len(inp.shape) == 4 and isinstance(inp.shape[2], int) and inp.shape[2] > 0:
+                    self.input_size = int(inp.shape[2])
+            except Exception:
+                self._yolo_session = None
+                if cv2 is not None and hasattr(cv2, "dnn"):
+                    try:
+                        self._yolo_cv2_net = cv2.dnn.readNetFromONNX(str(self.yolo_onnx_path))
+                    except Exception:
+                        self._yolo_cv2_net = None
+
+        return True
 
     @property
     def is_available(self) -> bool:
         return self._ensure_loaded()
 
-    def detect_characters(
+    def _detect_characters_yolo(
         self,
         plate_bgr: np.ndarray,
         conf_thresh: float = 0.25,
         iou_thresh: float = 0.45,
         pad_ratio: float = 0.06,
     ) -> list[CharDetection]:
-        """Chạy YOLOv8n ONNX trên ảnh biển số để cắt thành từng ảnh ký tự nhỏ."""
-        if not self._ensure_loaded() or cv2 is None or plate_bgr is None or plate_bgr.size == 0:
+        if (self._yolo_session is None and self._yolo_cv2_net is None) or cv2 is None:
             return []
 
         h, w = plate_bgr.shape[:2]
@@ -272,16 +821,18 @@ class CustomCharALPR:
         canvas[:nh, :nw] = resized
 
         blob = cv2.dnn.blobFromImage(canvas, 1.0 / 255.0, (imgsz, imgsz), swapRB=True)
-        outputs = self._yolo_session.run(None, {self._yolo_input_name: blob})[0]
+        if self._yolo_session is not None:
+            outputs = self._yolo_session.run(None, {self._yolo_input_name: blob})[0]
+        else:
+            self._yolo_cv2_net.setInput(blob)
+            outputs = self._yolo_cv2_net.forward()
 
-        # Hỗ trợ cả output [1, 4+nc, N] (chuẩn Ultralytics) và [1, N, 4+nc]
         raw = outputs[0]
         preds = raw.T if raw.shape[0] < raw.shape[1] else raw
 
         boxes: list[list[int]] = []
         scores: list[float] = []
         for row in preds:
-            # 1 class: row[4]; đa class: max(row[4:])
             conf = float(np.max(row[4:])) if len(row) > 5 else float(row[4])
             if conf < conf_thresh:
                 continue
@@ -290,7 +841,6 @@ class CustomCharALPR:
             y0 = max(0, int((yc - bh / 2.0) / scale))
             box_w = min(w - x0, int(bw / scale))
             box_h = min(h - y0, int(bh / scale))
-            # Lọc nhiễu quá nhỏ (ốc vít, dấu chấm)
             if box_w < max(4, int(w * 0.02)) or box_h < max(8, int(h * 0.12)):
                 continue
             boxes.append([x0, y0, box_w, box_h])
@@ -327,32 +877,76 @@ class CustomCharALPR:
 
         return deduplicate_char_boxes(detections, iou_thresh=iou_thresh)
 
+    def detect_characters(
+        self,
+        plate_bgr: np.ndarray,
+        conf_thresh: float = 0.25,
+        iou_thresh: float = 0.45,
+        pad_ratio: float = 0.06,
+    ) -> tuple[list[CharDetection], str]:
+        """Tách vùng biển số thành danh sách từng ảnh ký tự nhỏ (YOLO char hoặc OpenCV Connected Components)."""
+        if cv2 is None or plate_bgr is None or plate_bgr.size == 0:
+            return [], "none"
+
+        self._ensure_loaded()
+        yolo_dets = self._detect_characters_yolo(
+            plate_bgr,
+            conf_thresh=conf_thresh,
+            iou_thresh=iou_thresh,
+            pad_ratio=pad_ratio,
+        )
+        if len(yolo_dets) >= 6:
+            return yolo_dets, "yolov8_char_hog_svm"
+
+        cv_dets = segment_characters_opencv(plate_bgr, pad_ratio=pad_ratio)
+        if len(cv_dets) >= len(yolo_dets):
+            return cv_dets, "yolo_plate_charseg_hog_svm"
+        return yolo_dets, "yolov8_char_hog_svm"
+
     def recognize_plate_crop(
         self,
         plate_bgr: np.ndarray,
         include_char_crops_b64: bool = False,
     ) -> dict[str, Any]:
-        """Nhận diện đầy đủ từ ảnh crop biển số → chuỗi biển số + chi tiết từng ký tự."""
-        detections = self.detect_characters(plate_bgr)
+        """Nhận diện đầy đủ từ ảnh crop biển số → tách từng ảnh ký tự → sắp xếp 1–2 dòng → HOG + SVM."""
+        if not self._ensure_loaded():
+            return {
+                "plate": "",
+                "confidence": 0.0,
+                "line_count": 0,
+                "characters": [],
+                "engine": "custom_unavailable",
+            }
+
+        working_plate = _deskew_plate_if_tilted(plate_bgr)
+        detections, seg_engine = self.detect_characters(working_plate)
         if not detections:
             return {
                 "plate": "",
                 "confidence": 0.0,
                 "line_count": 0,
                 "characters": [],
-                "engine": "custom_yolo_hog_svm",
+                "engine": seg_engine,
             }
 
         ordered, line_count = sort_characters_vn_plate(detections)
+        ordered, line_count = _prune_row_outliers(ordered, line_count)
+
         features = np.vstack([
             extract_char_hog_features(det.crop, size=CHAR_IMAGE_SIZE)
             for det in ordered
         ])
+        rows = [det.row for det in ordered]
 
         if hasattr(self._svm_model, "predict_proba"):
             probs = self._svm_model.predict_proba(features)
             classes = list(self._svm_model.classes_)
-            plate, mean_conf, details = decode_plate_with_constraints(probs, classes)
+            plate, mean_conf, details = decode_plate_with_constraints(
+                probs,
+                classes,
+                rows=rows,
+                line_count=line_count,
+            )
         else:
             preds = self._svm_model.predict(features)
             plate = "".join(str(p).upper() for p in preds)
@@ -360,6 +954,8 @@ class CustomCharALPR:
             details = [
                 {
                     "position": i,
+                    "order": i + 1,
+                    "row": ordered[i].row,
                     "char": str(p).upper(),
                     "confidence": round(float(ordered[i].det_conf), 4),
                     "raw_char": str(p).upper(),
@@ -371,17 +967,23 @@ class CustomCharALPR:
 
         for det, item in zip(ordered, details):
             item["bbox"] = det.bbox
+            item["row"] = int(det.row)
+            item["col_in_row"] = int(det.col)
             item["det_confidence"] = round(det.det_conf, 4)
             if include_char_crops_b64:
                 item["crop_jpeg_b64"] = image_to_jpeg_base64(det.crop)
 
-        return {
+        result: dict[str, Any] = {
             "plate": plate,
             "confidence": mean_conf,
             "line_count": line_count,
             "characters": details,
-            "engine": "custom_yolo_hog_svm",
+            "engine": seg_engine,
         }
+        if include_char_crops_b64 and details:
+            vis_chars = annotate_plate_characters(working_plate, details)
+            result["char_annotated_jpeg_b64"] = image_to_jpeg_base64(vis_chars)
+        return result
 
 
 _DEFAULT_CUSTOM_ALPR: Optional[CustomCharALPR] = None

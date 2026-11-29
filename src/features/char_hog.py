@@ -20,14 +20,15 @@ HOG_NBINS: int = 9
 def preprocess_char_crop(
     crop: np.ndarray,
     size: Tuple[int, int] = CHAR_IMAGE_SIZE,
+    invert_polarity: bool = False,
 ) -> np.ndarray:
-    """Chuẩn hóa ảnh ký tự nhỏ về ảnh xám kích thước chuẩn mà không làm méo tỷ lệ.
+    """Chuẩn hóa ảnh ký tự nhỏ về ảnh xám kích thước chuẩn (chữ tối trên nền sáng) mà không méo tỷ lệ.
 
     Các bước:
-    1. Chuyển sang ảnh xám (grayscale).
-    2. Cân bằng tương phản cục bộ nhẹ (CLAHE) để giảm ảnh hưởng bóng đổ/ánh sáng.
-    3. Letterbox padding thành hình vuông (giữ nguyên tỷ lệ khung hình để số '1', chữ 'I'
-       không bị kéo bè thành hình vuông).
+    1. Chuyển sang ảnh xám (grayscale); đảo cực sáng-tối nếu nguồn ảnh là chữ trắng nền đen.
+    2. Kéo giãn tương phản theo phân vị [p5, p95] + CLAHE nhẹ để khử bóng đổ/ánh sáng yếu.
+    3. Letterbox padding thành hình vuông bằng màu nền sáng (giữ nguyên tỷ lệ khung hình để số '1',
+       chữ 'I' không bị kéo bè thành hình vuông và không tạo viền đen giả quanh ký tự).
     4. Resize về kích thước chuẩn (mặc định 32x32).
     """
     if crop is None or crop.size == 0:
@@ -41,26 +42,36 @@ def preprocess_char_crop(
     else:
         gray = crop.astype(np.uint8, copy=True)
 
-    if cv2 is not None and hasattr(cv2, "createCLAHE"):
-        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4))
-        gray = clahe.apply(gray)
-
     h, w = gray.shape[:2]
     if h == 0 or w == 0:
         return np.zeros((size[1], size[0]), dtype=np.uint8)
 
-    # Dùng màu nền ước lượng từ viền ảnh để pad tự nhiên (hợp cả biển trắng lẫn vàng).
+    if invert_polarity:
+        gray = 255 - gray
+
+    # Kéo giãn tương phản cục bộ để đồng nhất ảnh camera thực tế và ảnh nhị phân sạch
+    p5, p95 = np.percentile(gray, [5, 95])
+    if p95 - p5 >= 12:
+        stretched = (gray.astype(np.float32) - float(p5)) * (255.0 / float(p95 - p5))
+        gray = np.clip(stretched, 0, 255).astype(np.uint8)
+
+    if cv2 is not None and hasattr(cv2, "createCLAHE") and h >= 8 and w >= 8:
+        clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(4, 4))
+        gray = clahe.apply(gray)
+
+    # Ước lượng màu nền sáng từ phân vị cao của viền ảnh để tránh nét chữ chạm biên làm tối nền pad
     border_pixels = np.concatenate([
         gray[0, :],
         gray[-1, :],
         gray[:, 0],
         gray[:, -1],
     ])
-    pad_val = int(np.median(border_pixels)) if border_pixels.size else 255
+    pad_val = int(np.percentile(border_pixels, 80)) if border_pixels.size else 255
+    pad_val = max(pad_val, 210)
 
     side = max(h, w)
-    # Thêm khoảng đệm nhỏ (~12%) để nét ký tự không chạm sát biên ảnh HOG.
-    canvas_side = max(side + max(2, int(round(side * 0.12))), 4)
+    # Thêm khoảng đệm nhỏ (~14%) để nét ký tự không chạm sát biên ảnh HOG.
+    canvas_side = max(side + max(2, int(round(side * 0.14))), 4)
     canvas = np.full((canvas_side, canvas_side), pad_val, dtype=np.uint8)
     y_off = (canvas_side - h) // 2
     x_off = (canvas_side - w) // 2
@@ -134,7 +145,8 @@ def compute_hog_32x32(gray_img: np.ndarray) -> np.ndarray:
 def extract_char_hog_features(
     crop: np.ndarray,
     size: Tuple[int, int] = CHAR_IMAGE_SIZE,
+    invert_polarity: bool = False,
 ) -> np.ndarray:
     """Trích xuất vector đặc trưng HOG 1D (324 chiều với ảnh 32x32) cho 1 ký tự."""
-    normalized = preprocess_char_crop(crop, size=size)
+    normalized = preprocess_char_crop(crop, size=size, invert_polarity=invert_polarity)
     return compute_hog_32x32(normalized)

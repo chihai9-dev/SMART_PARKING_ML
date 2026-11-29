@@ -8,11 +8,13 @@ import {
 } from './api'
 import type {
   AlgorithmComparisonReport,
+  CharAlgorithmComparisonReport,
   PlateColorResult,
   PlatePreview,
   PlateScanDto,
   PlateScanStats,
   ScanResult,
+  SegmentedCharacter,
 } from './api'
 
 type MenuId = 'camera' | 'upload' | 'history' | 'dashboard' | 'settings'
@@ -28,11 +30,11 @@ const menuItems: { id: MenuId; icon: string; label: string }[] = [
 const pageDetails: Record<MenuId, { title: string; description: string }> = {
   camera: {
     title: 'Quét camera trực tiếp',
-    description: 'Nhận diện biển số xe và phân loại màu nền theo thời gian thực qua webcam bằng YOLOv8 và RapidOCR.',
+    description: 'YOLOv8 phát hiện & cắt vùng biển số, tách từng ảnh ký tự, sắp xếp 1–2 dòng từ trên xuống và đọc bằng HOG + SVM theo thời gian thực.',
   },
   upload: {
     title: 'Tải ảnh và nhận diện',
-    description: 'Tải ảnh lên hệ thống để tự động tìm biển số, nhận dạng ký tự, phân loại màu nền và lưu kết quả.',
+    description: 'Tải ảnh lên để YOLOv8 cắt biển số, tách rời từng ảnh ký tự, sắp xếp chuẩn 1–2 dòng từ trên xuống dưới, nhận dạng HOG + SVM và phân loại màu nền.',
   },
   history: {
     title: 'Nhật ký nhận diện',
@@ -190,6 +192,175 @@ function ModelEvaluationTable({ report }: { report?: AlgorithmComparisonReport |
         </>
       ) : (
         <p className="evaluation-caveat">Chưa có báo cáo so sánh. Hãy chạy `python train_plate_color.py`.</p>
+      )}
+    </section>
+  )
+}
+
+function CharacterSegmentationSection({
+  characters,
+  lineCount,
+  charAnnotatedB64,
+  charComparison,
+  plate,
+  onOpenLightbox,
+}: {
+  characters?: SegmentedCharacter[]
+  lineCount?: number
+  charAnnotatedB64?: string
+  charComparison?: CharAlgorithmComparisonReport | null
+  plate?: string
+  onOpenLightbox: (item: { title: string; src: string }) => void
+}) {
+  const list = characters ?? []
+  const effectiveLines = lineCount && lineCount > 0
+    ? lineCount
+    : (list.some(c => (c.row ?? 1) === 2) ? 2 : (list.length > 0 ? 1 : 0))
+  const row1 = list.filter(c => (c.row ?? 1) === 1)
+  const row2 = list.filter(c => c.row === 2)
+
+  const charModels = [
+    { key: 'SVM_RBF', label: 'HOG + SVM (RBF)' },
+    { key: 'RandomForest', label: 'HOG + Random Forest' },
+    { key: 'KNN', label: 'HOG + KNN (k=5)' },
+  ]
+
+  const renderRow = (items: SegmentedCharacter[], rowTitle: string, rowBadgeClass: string) => (
+    <div className="char-row-group">
+      <div className="char-row-label">
+        <span className={`char-row-pill ${rowBadgeClass}`}>{rowTitle}</span>
+        <span className="char-row-hint">Đọc trái &rarr; phải ({items.length} ký tự)</span>
+      </div>
+      <div className="char-crops-strip">
+        {items.map((ch, idx) => {
+          const orderNum = ch.order ?? (ch.position + 1)
+          const confPct = typeof ch.confidence === 'number' ? (ch.confidence * 100).toFixed(1) + '%' : '—'
+          return (
+            <div className="char-crop-card" key={`${orderNum}-${idx}`}>
+              <div className="char-crop-order">#{orderNum}</div>
+              <div
+                className="char-crop-thumb"
+                onClick={() => {
+                  if (ch.crop_jpeg_b64) {
+                    onOpenLightbox({
+                      title: `Ký tự #${orderNum} (${ch.char}) - Dòng ${ch.row ?? 1}`,
+                      src: `data:image/jpeg;base64,${ch.crop_jpeg_b64}`,
+                    })
+                  }
+                }}
+                title="Bấm để phóng to ảnh ký tự"
+              >
+                {ch.crop_jpeg_b64 ? (
+                  <img src={`data:image/jpeg;base64,${ch.crop_jpeg_b64}`} alt={`Ký tự ${ch.char}`} />
+                ) : (
+                  <span>{ch.char}</span>
+                )}
+              </div>
+              <div className="char-crop-pred">{ch.char}</div>
+              <div className="char-crop-conf">{confPct}</div>
+              {ch.constrained && ch.raw_char && ch.raw_char !== ch.char && (
+                <div className="char-crop-rule" title="Hậu xử lý theo luật vị trí biển số VN">
+                  {ch.raw_char}&rarr;{ch.char}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+
+  return (
+    <section className="char-segmentation-section">
+      <div className="char-seg-header">
+        <div>
+          <h3>Tách ảnh từng ký tự &amp; Sắp xếp thứ tự đọc từ trên xuống</h3>
+          <p>
+            Vùng biển số do YOLOv8 cắt ra được chia thành <strong>{list.length} ảnh ký tự độc lập</strong>, tự động nhận biết biển 1 dòng / 2 dòng và giải mã bằng mô hình <strong>HOG + SVM</strong>.
+          </p>
+        </div>
+        {effectiveLines > 0 && (
+          <span className={`layout-type-badge ${effectiveLines === 2 ? 'layout-two-line' : 'layout-one-line'}`}>
+            {effectiveLines === 2
+              ? 'Biển 2 dòng (Đọc Dòng 1 trên → Dòng 2 dưới)'
+              : 'Biển 1 dòng (Đọc trái → phải)'}
+          </span>
+        )}
+      </div>
+
+      {list.length > 0 ? (
+        <div className="char-seg-body">
+          {charAnnotatedB64 && (
+            <div className="char-annotated-pane">
+              <span className="preview-pane-title">Định vị &amp; đánh số thứ tự đọc trên biển số:</span>
+              <div
+                className="char-annotated-box"
+                onClick={() => onOpenLightbox({
+                  title: `Thứ tự tách ký tự - ${plate || ''}`,
+                  src: `data:image/jpeg;base64,${charAnnotatedB64}`,
+                })}
+              >
+                <img
+                  src={`data:image/jpeg;base64,${charAnnotatedB64}`}
+                  alt="Đánh số thứ tự đọc từng ký tự"
+                />
+              </div>
+              <span className="char-legend-note">
+                Khung cam/xanh dương: Dòng 1 (trên) &middot; Khung xanh lá: Dòng 2 (dưới)
+              </span>
+            </div>
+          )}
+
+          <div className="char-rows-container">
+            {effectiveLines === 2 && row2.length > 0 ? (
+              <>
+                {renderRow(row1, 'Dòng 1 (Hàng trên)', 'row-pill-top')}
+                {renderRow(row2, 'Dòng 2 (Hàng dưới)', 'row-pill-bottom')}
+              </>
+            ) : (
+              renderRow(list, 'Dòng duy nhất (1 hàng)', 'row-pill-top')
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="empty-state" style={{ padding: '14px 10px' }}>
+          Không tách riêng được danh sách ký tự trên ảnh này (đang dùng chế độ dự phòng).
+        </div>
+      )}
+
+      {charComparison?.algorithms && (
+        <div className="model-evaluation" style={{ marginTop: 16 }}>
+          <h4>Đối sánh mô hình phân loại ảnh ký tự (Đặc trưng HOG 32×32 → 324 chiều)</h4>
+          <div className="model-evaluation-table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Mô hình phân loại ký tự</th>
+                  <th>Accuracy (Tập test thật)</th>
+                  <th>Macro-F1</th>
+                  <th>Tốc độ (ms / ký tự)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {charModels.map(({ key, label }) => {
+                  const m = charComparison.algorithms?.[key]
+                  if (!m) return null
+                  const isWinner = charComparison.winner === key
+                  return (
+                    <tr key={key} style={isWinner ? { background: '#f5f0fc' } : undefined}>
+                      <th>
+                        {label} {isWinner ? '★' : ''}
+                      </th>
+                      <td>{typeof m.accuracy === 'number' ? `${(m.accuracy * 100).toFixed(2)}%` : '—'}</td>
+                      <td>{typeof m.f1_macro === 'number' ? `${(m.f1_macro * 100).toFixed(2)}%` : '—'}</td>
+                      <td>{typeof m.ms_per_char === 'number' ? m.ms_per_char.toFixed(3) : '—'}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
     </section>
   )
@@ -551,7 +722,7 @@ export default function App() {
               <div className="panel-header">
                 <div>
                   <h3>Quét camera theo thời gian thực</h3>
-                  <p>YOLOv8 tìm vùng biển số, RapidOCR đọc ký tự, Random Forest phân loại màu nền.</p>
+                  <p>YOLOv8 cắt vùng biển số, tách từng ảnh ký tự 1–2 dòng, HOG + SVM đọc ký tự và Random Forest phân loại màu.</p>
                 </div>
                 <span className={cameraOn ? 'status-pill status-open' : 'status-pill status-closed'}>
                   {cameraOn ? 'Đang hoạt động' : 'Camera đã tắt'}
@@ -632,6 +803,26 @@ export default function App() {
                       <ColorBadge color={latestPreview.plate_color} />
                     </div>
                   </div>
+                  {latestPreview.characters && latestPreview.characters.length > 0 && (
+                    <div style={{ gridColumn: '1 / -1', borderTop: '1px solid #ece6f4', paddingTop: 8 }}>
+                      <span className="result-caption">
+                        Tách {latestPreview.characters.length} ảnh ký tự ({latestPreview.line_count === 2 ? 'Biển 2 dòng: trên → dưới' : 'Biển 1 dòng: trái → phải'}):
+                      </span>
+                      <div className="char-crops-strip" style={{ marginTop: 6 }}>
+                        {latestPreview.characters.map((ch, idx) => (
+                          <div className="char-crop-card char-crop-card-sm" key={idx}>
+                            <div className="char-crop-order">#{ch.order ?? idx + 1}</div>
+                            {ch.crop_jpeg_b64 && (
+                              <div className="char-crop-thumb char-crop-thumb-sm">
+                                <img src={`data:image/jpeg;base64,${ch.crop_jpeg_b64}`} alt={ch.char} />
+                              </div>
+                            )}
+                            <div className="char-crop-pred">{ch.char}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </section>
@@ -684,9 +875,9 @@ export default function App() {
                 <div style={{ padding: '0 17px 17px', fontSize: 12, color: '#686077', lineHeight: 1.6 }}>
                   <ol style={{ paddingLeft: 18, margin: 0 }}>
                     <li>Webcam liên tục chụp khung hình và gửi đến Python AI Service.</li>
-                    <li><strong>YOLOv8</strong> tìm vùng chứa biển số.</li>
-                    <li><strong>RapidOCR</strong> đọc các ký tự trên biển số.</li>
-                    <li><strong>Random Forest</strong> và <strong>KNN</strong> phân loại nền biển trắng hoặc vàng.</li>
+                    <li><strong>YOLOv8</strong> phát hiện và cắt riêng vùng ảnh biển số.</li>
+                    <li><strong>Tách từng ký tự &amp; Sắp xếp 1–2 dòng:</strong> chia ảnh biển số thành từng ảnh ký tự nhỏ, bù góc nghiêng và sắp thứ tự từ dòng trên xuống dòng dưới, trái sang phải.</li>
+                    <li><strong>HOG + SVM</strong> phân loại từng ảnh ký tự kết hợp luật vị trí biển số VN; <strong>Random Forest &amp; KNN</strong> phân loại nền trắng/vàng.</li>
                     <li>Khi kết quả khớp trong <strong>3 khung hình liên tiếp</strong>, hệ thống gửi lượt nhận diện sang <strong>.NET API</strong> để lưu vào <strong>SQL Server</strong>.</li>
                   </ol>
                 </div>
@@ -794,6 +985,16 @@ export default function App() {
                           <strong>{uploadResult.valid ? '\u2713 Hợp lệ' : 'Cần kiểm tra'}</strong>
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span style={{ color: '#746c84' }}>Bố cục &amp; Số ký tự tách:</span>
+                          <strong>
+                            {uploadResult.line_count === 2
+                              ? `Biển 2 dòng (${uploadResult.characters?.length ?? 0} ảnh ký tự)`
+                              : uploadResult.line_count === 1
+                                ? `Biển 1 dòng (${uploadResult.characters?.length ?? 0} ảnh ký tự)`
+                                : 'Tự động'}
+                          </strong>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                           <span style={{ color: '#746c84' }}>Màu biển số:</span>
                           <ColorBadge color={uploadResult.plate_color} />
                         </div>
@@ -826,6 +1027,15 @@ export default function App() {
                       </div>
                     </div>
                   </div>
+
+                  <CharacterSegmentationSection
+                    characters={uploadResult.characters}
+                    lineCount={uploadResult.line_count}
+                    charAnnotatedB64={uploadResult.char_annotated_jpeg_b64}
+                    charComparison={uploadResult.char_algorithm_comparison}
+                    plate={uploadResult.plate}
+                    onOpenLightbox={setLightbox}
+                  />
 
                   <section className="classifier-comparison">
                     <h3>Kết quả phân loại màu theo mô hình</h3>
@@ -957,11 +1167,11 @@ export default function App() {
                     </div>
                   </div>
                   <div style={{ padding: 14, background: '#fcfafd', borderRadius: 8, border: '1px solid #eee8f5' }}>
-                    <strong style={{ fontSize: 13, color: '#443859' }}>2. Bộ nhận dạng ký tự (OCR):</strong>
+                    <strong style={{ fontSize: 13, color: '#443859' }}>2. Tách ảnh ký tự, Sắp xếp 1–2 dòng &amp; Phân loại HOG + SVM:</strong>
                     <div style={{ fontSize: 12, color: '#685d77', marginTop: 4 }}>
-                      &bull; Mô hình: <strong>RapidOCR</strong> (bộ máy PaddleOCR ONNX)<br />
-                      &bull; Hỗ trợ biển số một dòng và hai dòng<br />
-                      &bull; Hậu xử lý: chuẩn hóa ký tự và sửa một số lỗi OCR thường gặp
+                      &bull; Tách biển số thành từng ảnh ký tự riêng biệt (đa tầng hình thái học / YOLOv8n char)<br />
+                      &bull; Bù góc nghiêng &amp; K-Means 1D tách chuẩn biển 1 dòng / 2 dòng (đọc từ trên xuống, trái sang phải)<br />
+                      &bull; Trích xuất <strong>HOG 32×32 (324 chiều)</strong> + <strong>SVM (RBF)</strong> (đối sánh Random Forest, KNN) &amp; Constrained Decoding
                     </div>
                   </div>
                   <div style={{ padding: 14, background: '#fcfafd', borderRadius: 8, border: '1px solid #eee8f5' }}>
@@ -1048,7 +1258,7 @@ export default function App() {
             </div>
             <dl className="settings-list">
               <div><dt>Giao diện người dùng</dt><dd>React 19, TypeScript, Vite (cổng 5173)</dd></div>
-              <div><dt>Dịch vụ AI</dt><dd>Flask, OpenCV, YOLOv8 ONNX, RapidOCR, Random Forest và KNN (cổng 5000)</dd></div>
+              <div><dt>Dịch vụ AI</dt><dd>Flask, OpenCV, YOLOv8 ONNX, Tách ký tự 1–2 dòng + HOG &amp; SVM, Random Forest và KNN (cổng 5000)</dd></div>
               <div><dt>Mô hình phát hiện biển số</dt><dd>YOLOv8 ONNX (<code>models/vision/best.onnx</code>)</dd></div>
               <div><dt>Mô hình phân loại màu</dt><dd>Random Forest và KNN, 10 đặc trưng HSV</dd></div>
               <div><dt>API nghiệp vụ</dt><dd>ASP.NET Core 10 Web API (cổng 5049)</dd></div>

@@ -96,6 +96,41 @@ export type AlgorithmComparisonReport = {
   }>
 }
 
+export type SegmentedCharacter = {
+  position: number
+  order?: number
+  row?: number
+  col_in_row?: number
+  char: string
+  confidence: number
+  raw_char?: string
+  raw_confidence?: number
+  constrained?: boolean
+  bbox?: number[]
+  det_confidence?: number
+  crop_jpeg_b64?: string
+}
+
+export type CharAlgorithmMetrics = {
+  accuracy?: number
+  precision_macro?: number
+  recall_macro?: number
+  f1_macro?: number
+  ms_per_char?: number
+  train_seconds?: number
+}
+
+export type CharAlgorithmComparisonReport = {
+  feature_extractor?: string
+  evaluation_source?: string
+  num_classes?: number
+  classes?: string[]
+  train_samples?: number
+  test_samples?: number
+  winner?: string
+  algorithms?: Record<string, CharAlgorithmMetrics>
+}
+
 export type PlatePreview = {
   status?: string
   plate?: string
@@ -103,6 +138,9 @@ export type PlatePreview = {
   confidence?: number
   engine?: string
   message?: string
+  line_count?: number
+  characters?: SegmentedCharacter[]
+  char_annotated_jpeg_b64?: string
   crop_jpeg_b64?: string
   annotated_jpeg_b64?: string
   bbox?: number[]
@@ -117,6 +155,9 @@ export type ScanResult = {
   confidence?: number
   engine?: string
   message?: string
+  line_count?: number
+  characters?: SegmentedCharacter[]
+  char_annotated_jpeg_b64?: string
   bbox?: number[]
   crop_jpeg_b64?: string
   annotated_jpeg_b64?: string
@@ -126,6 +167,7 @@ export type ScanResult = {
   database_message?: string | null
   plate_color?: PlateColorResult
   algorithm_comparison?: AlgorithmComparisonReport | null
+  char_algorithm_comparison?: CharAlgorithmComparisonReport | null
   [key: string]: unknown
 }
 
