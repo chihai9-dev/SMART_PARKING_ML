@@ -163,9 +163,9 @@ def augment_real_char_patch(gray: np.ndarray, rng: random.Random) -> np.ndarray:
             pad_val = int(np.percentile(out, 85))
             out = cv2.copyMakeBorder(out, dy, dy, dx, dx, cv2.BORDER_CONSTANT, value=pad_val)
 
-    # 3. Mô phỏng mờ/độ phân giải thấp từ camera xa
-    if rng.random() < 0.50 and out.shape[0] >= 12 and out.shape[1] >= 8:
-        scale_down = rng.uniform(0.55, 0.82)
+    # 3. Mô phỏng mờ/độ phân giải thấp từ camera xa (xuống tới 45% kích thước)
+    if rng.random() < 0.55 and out.shape[0] >= 12 and out.shape[1] >= 8:
+        scale_down = rng.uniform(0.45, 0.80)
         sw = max(5, int(round(out.shape[1] * scale_down)))
         sh = max(8, int(round(out.shape[0] * scale_down)))
         small = cv2.resize(out, (sw, sh), interpolation=cv2.INTER_AREA)
@@ -173,14 +173,27 @@ def augment_real_char_patch(gray: np.ndarray, rng: random.Random) -> np.ndarray:
     elif rng.random() < 0.35:
         out = cv2.GaussianBlur(out, (3, 3), 0)
 
-    # 4. Biến thiên độ tương phản & ánh sáng (bóng đổ / chói nắng)
+    # 4. Biến thiên độ tương phản, ánh sáng & chói lóa 1 bên (mô phỏng biển bị lóa nắng mất 1 phần nét như 59-U2)
     out_f = out.astype(np.float32)
+    if rng.random() < 0.45:
+        oh, ow = out_f.shape[:2]
+        strength = rng.uniform(35.0, 95.0) if rng.random() < 0.70 else rng.uniform(-45.0, -20.0)
+        direction = rng.randint(0, 3)
+        if direction == 0:  # chói dần sang phải
+            grad = np.linspace(0.0, strength, ow, dtype=np.float32)[None, :]
+        elif direction == 1:  # chói dần sang trái
+            grad = np.linspace(strength, 0.0, ow, dtype=np.float32)[None, :]
+        elif direction == 2:  # chói dần lên trên
+            grad = np.linspace(strength, 0.0, oh, dtype=np.float32)[:, None]
+        else:  # chói dần xuống dưới
+            grad = np.linspace(0.0, strength, oh, dtype=np.float32)[:, None]
+        out_f = out_f + grad
     if rng.random() < 0.60:
-        alpha = rng.uniform(0.55, 1.25)
-        beta = rng.uniform(-25.0, 28.0)
+        alpha = rng.uniform(0.50, 1.25)
+        beta = rng.uniform(-25.0, 32.0)
         out_f = out_f * alpha + beta
     if rng.random() < 0.45:
-        noise = np.random.default_rng(rng.randint(0, 999999)).normal(0, rng.uniform(2.0, 7.0), out_f.shape)
+        noise = np.random.default_rng(rng.randint(0, 999999)).normal(0, rng.uniform(2.0, 7.5), out_f.shape)
         out_f = out_f + noise
 
     return np.clip(out_f, 0, 255).astype(np.uint8)
@@ -446,8 +459,8 @@ def main() -> None:
     parser.add_argument("--svm-c", type=float, default=8.0)
     parser.add_argument("--max-real-per-class", type=int, default=300)
     parser.add_argument("--synthetic-per-class", type=int, default=120)
-    parser.add_argument("--augment-target-per-class", type=int, default=360)
-    parser.add_argument("--min-aug-per-class", type=int, default=80)
+    parser.add_argument("--augment-target-per-class", type=int, default=420)
+    parser.add_argument("--min-aug-per-class", type=int, default=100)
     parser.add_argument("--invert-real", type=str, default="auto")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()

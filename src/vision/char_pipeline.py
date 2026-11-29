@@ -610,40 +610,6 @@ def _prune_row_outliers(
     return ordered, line_count
 
 
-def _trim_horizontal_overlaps(
-    ordered: list[CharDetection],
-    plate_bgr: np.ndarray,
-) -> None:
-    """Cắt bớt phần giao ngang giữa 2 box ký tự kề nhau trên cùng 1 hàng để tránh nét chữ bên cạnh lấn vào crop."""
-    if plate_bgr is None or plate_bgr.size == 0 or len(ordered) < 2:
-        return
-    ph, pw = plate_bgr.shape[:2]
-    for i in range(len(ordered) - 1):
-        left = ordered[i]
-        right = ordered[i + 1]
-        if left.row != right.row:
-            continue
-        lx0, ly0, lw, lh = left.bbox
-        rx0, ry0, rw, rh = right.bbox
-        lx1 = lx0 + lw
-        rx1 = rx0 + rw
-        if lx1 <= rx0:
-            continue
-        mid = int(round((lx1 + rx0) / 2.0))
-        new_lw = mid - lx0
-        new_rw = rx1 - mid
-        if new_lw >= max(4, int(round(lw * 0.65))) and new_rw >= max(4, int(round(rw * 0.65))):
-            left.bbox = [lx0, ly0, new_lw, lh]
-            left.w = float(new_lw)
-            left.cx = float(lx0 + new_lw / 2.0)
-            left.crop = plate_bgr[max(0, ly0) : min(ph, ly0 + lh), max(0, lx0) : min(pw, mid)]
-
-            right.bbox = [mid, ry0, new_rw, rh]
-            right.w = float(new_rw)
-            right.cx = float(mid + new_rw / 2.0)
-            right.crop = plate_bgr[max(0, ry0) : min(ph, ry0 + rh), max(0, mid) : min(pw, rx1)]
-
-
 def _allowed_charset_for_position(
     pos: int,
     total_len: int,
@@ -1233,7 +1199,6 @@ class CustomCharALPR:
 
         ordered, line_count = sort_characters_vn_plate(detections)
         ordered, line_count = _prune_row_outliers(ordered, line_count)
-        _trim_horizontal_overlaps(ordered, working_plate)
         rows = [det.row for det in ordered]
 
         if hasattr(self._svm_model, "predict_proba"):
