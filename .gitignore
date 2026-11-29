@@ -30,6 +30,7 @@ Backend/.vs/
 !models/classification/plate_color_knn_model.pkl
 
 data/processed/scans/
+data/char_dataset/
 __pycache__/
 *.pyc
 
