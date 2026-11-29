@@ -2,7 +2,7 @@
   "task": "Phân loại ký tự biển số xe Việt Nam (Tách từng ký tự + Sắp xếp 1-2 dòng + HOG & SVM)",
   "algorithm": "SVC(kernel='rbf', probability=True)",
   "model_artifact": "char_svm_model.joblib",
-  "model_sha256": "7f15825ca1eb6d719671fcdc575c36cfb530f5eeef4bb4a2b4b6f5ff23073fde",
+  "model_sha256": "16fbc6f95ffb2a59db3a282767014fc5f713ef897e25b7f2ec1bb1022a452881",
   "feature_dim": 324,
   "char_image_size": [
     32,
@@ -41,18 +41,18 @@
     "Y",
     "Z"
   ],
-  "evaluation_source": "real_dedup_stratified",
+  "evaluation_source": "real_presplit",
   "test_metrics": {
-    "accuracy": 0.94362,
-    "precision_macro": 0.945416,
-    "recall_macro": 0.94335,
-    "f1_macro": 0.943647,
-    "ms_per_char": 1.4834,
-    "train_seconds": 21.17
+    "accuracy": 0.964143,
+    "precision_macro": 0.945662,
+    "recall_macro": 0.955781,
+    "f1_macro": 0.947415,
+    "ms_per_char": 6.7071,
+    "train_seconds": 188.08
   },
   "comparison": {
     "feature_extractor": "HOG (32x32, cell=8x8, block=16x16, nbins=9 -> 324 dims)",
-    "evaluation_source": "real_dedup_stratified",
+    "evaluation_source": "real_presplit",
     "num_classes": 31,
     "classes": [
       "0",
@@ -87,39 +87,39 @@
       "Y",
       "Z"
     ],
-    "train_samples": 10460,
-    "test_samples": 1685,
+    "train_samples": 14823,
+    "test_samples": 1506,
     "winner": "SVM_RBF",
     "algorithms": {
       "SVM_RBF": {
-        "accuracy": 0.94362,
-        "precision_macro": 0.945416,
-        "recall_macro": 0.94335,
-        "f1_macro": 0.943647,
-        "ms_per_char": 1.4834,
-        "train_seconds": 21.17
+        "accuracy": 0.964143,
+        "precision_macro": 0.945662,
+        "recall_macro": 0.955781,
+        "f1_macro": 0.947415,
+        "ms_per_char": 6.7071,
+        "train_seconds": 188.08
       },
       "RandomForest": {
-        "accuracy": 0.916914,
-        "precision_macro": 0.919329,
-        "recall_macro": 0.916612,
-        "f1_macro": 0.917179,
-        "ms_per_char": 0.0618,
-        "train_seconds": 6.54
+        "accuracy": 0.954847,
+        "precision_macro": 0.929492,
+        "recall_macro": 0.937397,
+        "f1_macro": 0.928123,
+        "ms_per_char": 0.2145,
+        "train_seconds": 47.24
       },
       "KNN": {
-        "accuracy": 0.906231,
-        "precision_macro": 0.909763,
-        "recall_macro": 0.906023,
-        "f1_macro": 0.906418,
-        "ms_per_char": 0.1743,
-        "train_seconds": 0.05
+        "accuracy": 0.946215,
+        "precision_macro": 0.90884,
+        "recall_macro": 0.940202,
+        "f1_macro": 0.916948,
+        "ms_per_char": 1.1245,
+        "train_seconds": 0.25
       }
     }
   },
-  "created_at_utc": "2026-11-29T06:34:08.225077+00:00",
+  "created_at_utc": "2026-11-29T13:11:28.641450+00:00",
   "runtime": {
-    "python": "3.15.0",
+    "python": "3.12.10",
     "scikit_learn": "1.9.1"
   }
 }
