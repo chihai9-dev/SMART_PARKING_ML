@@ -89,30 +89,100 @@ def generate_synthetic_char(label: str, rng: random.Random) -> np.ndarray:
     stroke_w = 1 if rng.random() < 0.35 else 0
     draw.text((x, y), label, fill=fg_val, font=font, stroke_width=stroke_w, stroke_fill=fg_val)
 
-    angle = rng.uniform(-6.5, 6.5)
+    angle = rng.uniform(-9.5, 9.5)
     img = img.rotate(angle, resample=Image.Resampling.BILINEAR, fillcolor=bg_val)
     arr = np.asarray(img, dtype=np.uint8)
 
-    # Cắt sát bounding box của nét ký tự + pad 6% giống hệt kết quả tách ký tự trên biển số thật
+    # Cắt sát bounding box của nét ký tự + pad 4%..10% mô phỏng sai số box tách ký tự thật
     mask = arr < (bg_val - 35)
     ys, xs = np.where(mask)
     if ys.size >= 4 and xs.size >= 2:
         bw = int(xs.max() - xs.min() + 1)
         bh = int(ys.max() - ys.min() + 1)
-        pad_x = max(1, int(round(bw * 0.06)))
-        pad_y = max(1, int(round(bh * 0.06)))
+        pad_ratio = rng.uniform(0.04, 0.11)
+        pad_x = max(1, int(round(bw * pad_ratio)))
+        pad_y = max(1, int(round(bh * pad_ratio)))
         x0 = max(0, int(xs.min()) - pad_x)
         y0 = max(0, int(ys.min()) - pad_y)
         x1 = min(canvas_w, int(xs.max()) + 1 + pad_x)
         y1 = min(canvas_h, int(ys.max()) + 1 + pad_y)
         arr = arr[y0:y1, x0:x1]
 
+    # Mô phỏng ảnh camera độ phân giải thấp (downscale -> upscale) + mờ + nhiễu + giảm tương phản
+    if rng.random() < 0.35 and arr.shape[0] >= 16 and arr.shape[1] >= 10:
+        scale_down = rng.uniform(0.50, 0.78)
+        sw = max(6, int(round(arr.shape[1] * scale_down)))
+        sh = max(10, int(round(arr.shape[0] * scale_down)))
+        arr = cv2.resize(arr, (sw, sh), interpolation=cv2.INTER_AREA)
+        arr = cv2.resize(arr, (arr.shape[1] * 2, arr.shape[0] * 2), interpolation=cv2.INTER_LINEAR)
+
     arr_f = arr.astype(np.float32)
-    if rng.random() < 0.45:
+    if rng.random() < 0.40:
+        alpha = rng.uniform(0.58, 1.15)
+        beta = rng.uniform(-22.0, 28.0)
+        arr_f = arr_f * alpha + beta
+    if rng.random() < 0.50:
         arr_f = cv2.GaussianBlur(arr_f, (3, 3), 0)
-    noise = np.random.default_rng(rng.randint(0, 999999)).normal(0, rng.uniform(2.0, 7.5), arr_f.shape)
+    noise = np.random.default_rng(rng.randint(0, 999999)).normal(0, rng.uniform(2.0, 8.5), arr_f.shape)
     arr_u8 = np.clip(arr_f + noise, 0, 255).astype(np.uint8)
     return cv2.cvtColor(arr_u8, cv2.COLOR_GRAY2BGR)
+
+
+def augment_real_char_patch(gray: np.ndarray, rng: random.Random) -> np.ndarray:
+    """Tăng cường ảnh ký tự thật (xoay nghiêng ±9.5°, mờ camera, giảm tương phản, lệch khung cắt)."""
+    out = gray.copy()
+    h, w = out.shape[:2]
+    if h < 6 or w < 4:
+        return out
+
+    # 1. Xoay nhẹ mô phỏng biển số bị nghiêng
+    if rng.random() < 0.75:
+        angle = rng.uniform(-9.5, 9.5)
+        rot_mat = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), angle, 1.0)
+        out = cv2.warpAffine(
+            out,
+            rot_mat,
+            (w, h),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REPLICATE,
+        )
+
+    # 2. Lệch nhẹ biên crop (±6%) mô phỏng box YOLO/OpenCV cắt hơi sát hoặc hơi rộng
+    if rng.random() < 0.45 and h >= 14 and w >= 10:
+        dx = max(1, int(round(w * rng.uniform(0.03, 0.08))))
+        dy = max(1, int(round(h * rng.uniform(0.03, 0.08))))
+        if rng.random() < 0.5:
+            x0 = rng.randint(0, dx)
+            y0 = rng.randint(0, dy)
+            x1 = w - rng.randint(0, dx)
+            y1 = h - rng.randint(0, dy)
+            if x1 - x0 >= 6 and y1 - y0 >= 10:
+                out = out[y0:y1, x0:x1]
+        else:
+            pad_val = int(np.percentile(out, 85))
+            out = cv2.copyMakeBorder(out, dy, dy, dx, dx, cv2.BORDER_CONSTANT, value=pad_val)
+
+    # 3. Mô phỏng mờ/độ phân giải thấp từ camera xa
+    if rng.random() < 0.50 and out.shape[0] >= 12 and out.shape[1] >= 8:
+        scale_down = rng.uniform(0.55, 0.82)
+        sw = max(5, int(round(out.shape[1] * scale_down)))
+        sh = max(8, int(round(out.shape[0] * scale_down)))
+        small = cv2.resize(out, (sw, sh), interpolation=cv2.INTER_AREA)
+        out = cv2.resize(small, (out.shape[1], out.shape[0]), interpolation=cv2.INTER_LINEAR)
+    elif rng.random() < 0.35:
+        out = cv2.GaussianBlur(out, (3, 3), 0)
+
+    # 4. Biến thiên độ tương phản & ánh sáng (bóng đổ / chói nắng)
+    out_f = out.astype(np.float32)
+    if rng.random() < 0.60:
+        alpha = rng.uniform(0.55, 1.25)
+        beta = rng.uniform(-25.0, 28.0)
+        out_f = out_f * alpha + beta
+    if rng.random() < 0.45:
+        noise = np.random.default_rng(rng.randint(0, 999999)).normal(0, rng.uniform(2.0, 7.0), out_f.shape)
+        out_f = out_f + noise
+
+    return np.clip(out_f, 0, 255).astype(np.uint8)
 
 
 def _detect_folder_white_on_black(dataset_dir: Path) -> bool:
@@ -154,6 +224,8 @@ def _load_split_folder(
     invert_real: bool = False,
     max_per_class: int = 0,
     seed: int = 42,
+    augment_target_per_class: int = 0,
+    min_aug_per_class: int = 0,
 ) -> tuple[list[np.ndarray], list[str], list[str], bool]:
     X, y, groups = [], [], []
     if not split_dir.is_dir():
@@ -182,6 +254,7 @@ def _load_split_folder(
         else:
             files = all_files
 
+        class_patches: list[np.ndarray] = []
         for img_path in files:
             raw_bytes = img_path.read_bytes()
             digest = hashlib.sha1(raw_bytes).hexdigest()
@@ -193,6 +266,7 @@ def _load_split_folder(
             if img is None or img.size == 0:
                 continue
             prepared = _prepare_real_patch(img, invert_real=invert_real, rng=rng)
+            class_patches.append(prepared)
             X.append(extract_char_hog_features(prepared, size=CHAR_IMAGE_SIZE))
             y.append(label)
             if "_char" in img_path.stem:
@@ -200,6 +274,17 @@ def _load_split_folder(
             else:
                 has_plate_char_naming = False
                 groups.append(f"{label}_{img_path.stem}")
+
+        # Tăng cường ảnh thật (chỉ áp dụng cho tập train): bù thiếu mẫu ở các lớp ít ảnh (N, U, M...)
+        # và bổ sung biến thể nghiêng/mờ/giảm tương phản cho mọi lớp.
+        if class_patches and (augment_target_per_class > 0 or min_aug_per_class > 0):
+            n_need = max(min_aug_per_class, augment_target_per_class - len(class_patches))
+            for aug_i in range(n_need):
+                base_patch = rng.choice(class_patches)
+                aug_patch = augment_real_char_patch(base_patch, rng)
+                X.append(extract_char_hog_features(aug_patch, size=CHAR_IMAGE_SIZE))
+                y.append(label)
+                groups.append(f"aug_{label}_{aug_i}")
 
     return X, y, groups, has_plate_char_naming
 
@@ -210,8 +295,10 @@ def load_character_dataset(
     max_real_per_class: int = 320,
     invert_real: str = "auto",
     seed: int = 42,
+    augment_target_per_class: int = 360,
+    min_aug_per_class: int = 80,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, str]:
-    """Tải tập train/test ký tự (khử trùng lặp ảnh thật + bổ sung mẫu đa font biển VN cho tập train)."""
+    """Tải tập train/test ký tự (khử trùng lặp ảnh thật + tăng cường mờ/nghiêng + bổ sung đa font VN)."""
     do_invert = (
         _detect_folder_white_on_black(dataset_dir)
         if invert_real == "auto"
@@ -225,8 +312,20 @@ def load_character_dataset(
     source_tag = "synthetic_only"
 
     if train_dir.is_dir() and test_dir.is_dir():
-        X_tr, y_tr, _, _ = _load_split_folder(train_dir, invert_real=do_invert, max_per_class=max_real_per_class, seed=seed)
-        X_te, y_te, _, _ = _load_split_folder(test_dir, invert_real=do_invert, max_per_class=max(80, max_real_per_class // 3), seed=seed + 1)
+        X_tr, y_tr, _, _ = _load_split_folder(
+            train_dir,
+            invert_real=do_invert,
+            max_per_class=max_real_per_class,
+            seed=seed,
+            augment_target_per_class=augment_target_per_class,
+            min_aug_per_class=min_aug_per_class,
+        )
+        X_te, y_te, _, _ = _load_split_folder(
+            test_dir,
+            invert_real=do_invert,
+            max_per_class=max(80, max_real_per_class // 3),
+            seed=seed + 1,
+        )
         if X_tr and X_te:
             X_tr_arr = np.asarray(X_tr, dtype=np.float32)
             X_te_arr = np.asarray(X_te, dtype=np.float32)
@@ -290,6 +389,7 @@ def build_candidate_models(seed: int = 42, svm_c: float = 8.0) -> dict[str, obje
                 kernel="rbf",
                 C=svm_c,
                 gamma="scale",
+                class_weight="balanced",
                 probability=True,
                 random_state=seed,
             )),
@@ -326,6 +426,8 @@ def main() -> None:
     parser.add_argument("--svm-c", type=float, default=8.0)
     parser.add_argument("--max-real-per-class", type=int, default=300)
     parser.add_argument("--synthetic-per-class", type=int, default=120)
+    parser.add_argument("--augment-target-per-class", type=int, default=360)
+    parser.add_argument("--min-aug-per-class", type=int, default=80)
     parser.add_argument("--invert-real", type=str, default="auto")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
@@ -337,6 +439,8 @@ def main() -> None:
         max_real_per_class=args.max_real_per_class,
         invert_real=args.invert_real,
         seed=args.seed,
+        augment_target_per_class=args.augment_target_per_class,
+        min_aug_per_class=args.min_aug_per_class,
     )
     classes = sorted(set(y_train.tolist()) | set(y_test.tolist()))
     print(
