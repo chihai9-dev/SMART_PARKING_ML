@@ -387,6 +387,38 @@ function colorCodeToLabel(code?: string | null) {
   return COLOR_CFG[code]?.label ?? 'Ngoài phạm vi hỗ trợ'
 }
 
+async function optimizeImageForUpload(file: File, maxSide = 1280): Promise<Blob> {
+  if (file.size <= 350 * 1024) return file
+  return new Promise(resolve => {
+    const img = new Image()
+    const url = URL.createObjectURL(file)
+    img.onload = () => {
+      URL.revokeObjectURL(url)
+      const longest = Math.max(img.naturalWidth, img.naturalHeight)
+      if (longest <= maxSide && file.size <= 900 * 1024) {
+        resolve(file)
+        return
+      }
+      const scale = Math.min(1, maxSide / Math.max(longest, 1))
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale))
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale))
+      const ctx = canvas.getContext('2d')
+      if (!ctx) {
+        resolve(file)
+        return
+      }
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+      canvas.toBlob(blob => resolve(blob ?? file), 'image/jpeg', 0.86)
+    }
+    img.onerror = () => {
+      URL.revokeObjectURL(url)
+      resolve(file)
+    }
+    img.src = url
+  })
+}
+
 // ─── Main App ─────────────────────────────────────────────────────────────
 export default function App() {
   const [activeMenu, setActiveMenu] = useState<MenuId>('camera')
@@ -499,12 +531,14 @@ export default function App() {
       if (!video || !canvas || !video.videoWidth || !video.videoHeight) {
         reject(new Error('Khung hình chưa sẵn sàng.')); return
       }
-      canvas.width = video.videoWidth
-      canvas.height = video.videoHeight
+      const maxCamSide = 960
+      const camScale = Math.min(1, maxCamSide / Math.max(video.videoWidth, video.videoHeight))
+      canvas.width = Math.max(1, Math.round(video.videoWidth * camScale))
+      canvas.height = Math.max(1, Math.round(video.videoHeight * camScale))
       const ctx = canvas.getContext('2d')
       if (!ctx) { reject(new Error('Không thể xử lý khung hình.')); return }
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
-      canvas.toBlob(blob => { if (blob) resolve(blob); else reject(new Error('Lỗi chuyển ảnh sang Blob.')) }, 'image/jpeg', 0.88)
+      canvas.toBlob(blob => { if (blob) resolve(blob); else reject(new Error('Lỗi chuyển ảnh sang Blob.')) }, 'image/jpeg', 0.82)
     })
   }
 
@@ -607,7 +641,8 @@ export default function App() {
     setUploadScanning(true)
     setUploadError('')
     try {
-      const res = await scanPlate(uploadFile)
+      const optimizedBlob = await optimizeImageForUpload(uploadFile)
+      const res = await scanPlate(optimizedBlob)
       setUploadResult(res)
       setRefreshKey(k => k + 1)
     } catch (err) {

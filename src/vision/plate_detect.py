@@ -135,15 +135,11 @@ def find_plate_regions(image: np.ndarray, max_candidates: int = 5) -> list[dict[
         h, w = image.shape[:2]
         return [{"bbox": [0, 0, w, h], "crop": image, "score": 0.1}]
 
-    # 0) Ưu tiên sử dụng mô hình YOLO ONNX
+    # 0) Ưu tiên sử dụng mô hình YOLO ONNX (không quét lại toàn ảnh gốc nếu YOLO đã bắt trúng biển số)
     yolo_candidates = _detect_yolo_plates(image)
     if yolo_candidates:
-        h, w = image.shape[:2]
-        full = {"bbox": [0, 0, w, h], "crop": image, "score": 0.02}
         yolo_candidates.sort(key=lambda c: c["score"], reverse=True)
-        results = yolo_candidates[:max(1, max_candidates - 1)]
-        results.append(full)
-        return results
+        return yolo_candidates[:max(1, max_candidates)]
 
     image = resize_max(image, 1600)
     h, w = image.shape[:2]

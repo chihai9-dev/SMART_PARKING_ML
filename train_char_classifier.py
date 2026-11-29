@@ -43,6 +43,7 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 ROOT = Path(__file__).resolve().parent
 DEFAULT_DATASET_DIR = ROOT / "data" / "char_dataset"
 SVM_MODEL_OUT = ROOT / "models" / "classification" / "char_svm_model.joblib"
+SVM_NPZ_OUT = ROOT / "models" / "classification" / "char_svm_weights.npz"
 META_OUT = ROOT / "models" / "classification" / "char_model_metadata.json"
 COMPARISON_OUT = ROOT / "outputs" / "results" / "char_algorithm_comparison.json"
 CM_FIG_OUT = ROOT / "outputs" / "figures" / "char_confusion_matrix.png"
@@ -407,6 +408,25 @@ def build_candidate_models(seed: int = 42, svm_c: float = 8.0) -> dict[str, obje
     }
 
 
+def export_portable_svm_npz(svm_pipeline: Pipeline, out_path: Path) -> None:
+    """Xuất trọng số StandardScaler + SVC(RBF, Platt) ra chuẩn NumPy .npz tương thích mọi bản Python/sklearn."""
+    scaler: StandardScaler = svm_pipeline.named_steps["scaler"]
+    svc: SVC = svm_pipeline.named_steps["classifier"]
+    np.savez_compressed(
+        out_path,
+        scaler_mean=scaler.mean_.astype(np.float32),
+        scaler_scale=scaler.scale_.astype(np.float32),
+        support_vectors=svc.support_vectors_.astype(np.float32),
+        dual_coef=svc.dual_coef_.astype(np.float32),
+        intercept=svc.intercept_.astype(np.float64),
+        n_support=svc.n_support_.astype(np.int32),
+        gamma=np.array([float(svc._gamma)], dtype=np.float64),
+        probA=svc.probA_.astype(np.float64),
+        probB=svc.probB_.astype(np.float64),
+        classes=np.asarray([str(c) for c in svc.classes_], dtype="<U4"),
+    )
+
+
 def evaluate_model(model, X_test: np.ndarray, y_test: np.ndarray) -> dict[str, float]:
     t0 = time.perf_counter()
     preds = model.predict(X_test)
@@ -468,7 +488,8 @@ def main() -> None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
     svm_model = models["SVM_RBF"]
-    joblib.dump(svm_model, SVM_MODEL_OUT, compress=3)
+    joblib.dump(svm_model, SVM_MODEL_OUT, compress=3, protocol=4)
+    export_portable_svm_npz(svm_model, SVM_NPZ_OUT)
     model_sha256 = hashlib.sha256(SVM_MODEL_OUT.read_bytes()).hexdigest()
 
     svm_preds = svm_model.predict(X_test)
