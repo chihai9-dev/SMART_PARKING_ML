@@ -103,6 +103,52 @@ class TestCharPipeline(unittest.TestCase):
         self.assertTrue(details[2]["constrained"])
         self.assertTrue(details[4]["constrained"])
 
+    def test_constrained_decoding_does_not_force_implausible_letter(self):
+        classes = ["0", "2", "5", "7", "8", "9", "P", "U"]
+        idx = {c: i for i, c in enumerate(classes)}
+        # Thiếu chữ 'U' nên số '2' lọt vào vị trí 2 (xác suất '2' = 0.88, 'P' = 0.004)
+        probs = np.full((8, len(classes)), 0.004, dtype=np.float64)
+        probs[0, idx["5"]] = 0.85
+        probs[1, idx["9"]] = 0.95
+        probs[2, idx["2"]] = 0.88
+        probs[3, idx["0"]] = 0.90
+        probs[4, idx["9"]] = 0.92
+        probs[5, idx["9"]] = 0.92
+        probs[6, idx["7"]] = 0.80
+        probs[7, idx["8"]] = 0.94
+
+        rows = [1, 1, 1, 2, 2, 2, 2, 2]
+        plate, _, details = decode_plate_with_constraints(probs, classes, rows=rows, line_count=2)
+        self.assertEqual(plate, "59209978")
+        self.assertFalse(details[2]["constrained"])
+
+    def test_drop_edge_noise_boxes_removes_low_contrast_smudge(self):
+        from src.vision.char_pipeline import CustomCharALPR
+
+        alpr = CustomCharALPR()
+        smudge = np.full((40, 20, 3), 150, dtype=np.uint8)
+        real_crop = np.full((40, 20, 3), 240, dtype=np.uint8)
+        real_crop[6:34, 4:16] = 20
+        dets = [
+            CharDetection(bbox=[5, 10, 20, 40], cx=15, cy=30, w=20, h=40, det_conf=0.35, crop=smudge, row=1, col=1),
+            CharDetection(bbox=[35, 10, 20, 40], cx=45, cy=30, w=20, h=40, det_conf=0.90, crop=real_crop, row=1, col=2),
+            CharDetection(bbox=[65, 10, 20, 40], cx=75, cy=30, w=20, h=40, det_conf=0.90, crop=real_crop, row=1, col=3),
+            CharDetection(bbox=[95, 10, 20, 40], cx=105, cy=30, w=20, h=40, det_conf=0.85, crop=real_crop, row=1, col=4),
+            CharDetection(bbox=[10, 60, 20, 40], cx=20, cy=80, w=20, h=40, det_conf=0.92, crop=real_crop, row=2, col=1),
+            CharDetection(bbox=[38, 60, 20, 40], cx=48, cy=80, w=20, h=40, det_conf=0.92, crop=real_crop, row=2, col=2),
+            CharDetection(bbox=[66, 60, 20, 40], cx=76, cy=80, w=20, h=40, det_conf=0.92, crop=real_crop, row=2, col=3),
+            CharDetection(bbox=[94, 60, 20, 40], cx=104, cy=80, w=20, h=40, det_conf=0.92, crop=real_crop, row=2, col=4),
+            CharDetection(bbox=[122, 60, 20, 40], cx=132, cy=80, w=20, h=40, det_conf=0.92, crop=real_crop, row=2, col=5),
+        ]
+        probs = np.full((9, 10), 0.05, dtype=np.float64)
+        for i in range(1, 9):
+            probs[i, 0] = 0.85
+        cleaned, lc, dropped = alpr._drop_edge_noise_boxes(dets, probs, plate_w=160, line_count=2)
+        self.assertTrue(dropped)
+        self.assertEqual(lc, 2)
+        self.assertEqual(len(cleaned), 8)
+        self.assertEqual(sum(1 for d in cleaned if d.row == 1), 3)
+
     def test_segment_characters_opencv_splits_two_line_plate_ignoring_hyphen_and_dot(self):
         # Tạo ảnh biển số 2 dòng có khung đen, gạch ngang '-' và dấu chấm '.'
         plate = np.full((180, 260, 3), 242, dtype=np.uint8)

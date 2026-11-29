@@ -664,9 +664,13 @@ def decode_plate_with_constraints(
             candidate_indices = [i for i, ch in enumerate(class_list) if ch in allowed]
             if candidate_indices:
                 best_allowed_idx = max(candidate_indices, key=lambda i: probs[i])
-                final_char = class_list[best_allowed_idx]
-                final_conf = float(probs[best_allowed_idx])
-                constrained = True
+                best_allowed_conf = float(probs[best_allowed_idx])
+                # Chỉ ép sang tập ký tự hợp lệ khi xác suất ứng viên đủ tin cậy hoặc raw_conf thấp;
+                # tránh ép ký tự rõ nét thành chữ cái với xác suất < 12% khi bị thiếu/lệch vị trí.
+                if best_allowed_conf >= 0.12 or raw_conf < 0.35 or best_allowed_conf >= 0.25 * raw_conf:
+                    final_char = class_list[best_allowed_idx]
+                    final_conf = best_allowed_conf
+                    constrained = True
 
         chosen_chars.append(final_char)
         char_details.append({
@@ -875,7 +879,20 @@ class CustomCharALPR:
                 )
             )
 
-        return deduplicate_char_boxes(detections, iou_thresh=iou_thresh)
+        deduped = deduplicate_char_boxes(detections, iou_thresh=iou_thresh)
+        if len(deduped) <= 2:
+            return deduped
+        # Lọc đồng nhất chiều cao tương tự bộ tách OpenCV để loại nhiễu đinh ốc/viền nhỏ
+        best_cluster: list[CharDetection] = []
+        for ref in deduped:
+            cluster = [
+                d
+                for d in deduped
+                if 0.65 * ref.h <= d.h <= 1.45 * ref.h and d.w <= 1.10 * ref.h
+            ]
+            if len(cluster) > len(best_cluster):
+                best_cluster = cluster
+        return best_cluster or deduped
 
     def detect_characters(
         self,
@@ -895,13 +912,72 @@ class CustomCharALPR:
             iou_thresh=iou_thresh,
             pad_ratio=pad_ratio,
         )
-        if len(yolo_dets) >= 6:
+        if len(yolo_dets) >= 8 and min(d.det_conf for d in yolo_dets) >= 0.42:
             return yolo_dets, "yolov8_char_hog_svm"
 
         cv_dets = segment_characters_opencv(plate_bgr, pad_ratio=pad_ratio)
-        if len(cv_dets) >= len(yolo_dets):
+        if not yolo_dets:
+            return (cv_dets, "yolo_plate_charseg_hog_svm") if cv_dets else ([], "none")
+        if not cv_dets:
+            return yolo_dets, "yolov8_char_hog_svm"
+
+        ph, pw = plate_bgr.shape[:2]
+        yolo_score = _score_segmentation_pass(yolo_dets, pw, ph) + 0.35
+        cv_score = _score_segmentation_pass(cv_dets, pw, ph)
+        if cv_score > yolo_score:
             return cv_dets, "yolo_plate_charseg_hog_svm"
         return yolo_dets, "yolov8_char_hog_svm"
+
+    @staticmethod
+    def _crop_contrast(crop: np.ndarray) -> float:
+        if crop is None or crop.size == 0:
+            return 0.0
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if (cv2 is not None and crop.ndim == 3) else crop
+        p5, p95 = np.percentile(gray, [5, 95])
+        return float(p95 - p5)
+
+    def _drop_edge_noise_boxes(
+        self,
+        ordered: list[CharDetection],
+        probs: np.ndarray,
+        plate_w: int,
+        line_count: int,
+    ) -> tuple[list[CharDetection], int, bool]:
+        """Loại bỏ box nhiễu rìa ngoài (độ tương phản thấp + xác suất SVM rất thấp < 12%)."""
+        if len(ordered) < 7 or probs.shape[0] != len(ordered):
+            return ordered, line_count, False
+
+        contrasts = [self._crop_contrast(d.crop) for d in ordered]
+        med_contrast = float(np.median(contrasts)) if contrasts else 0.0
+        raw_confs = [float(np.max(probs[i])) for i in range(len(ordered))]
+
+        if line_count == 2:
+            row1 = [i for i, d in enumerate(ordered) if d.row == 1]
+            row2 = [i for i, d in enumerate(ordered) if d.row == 2]
+            edge_indices = set()
+            if len(row1) >= 4:
+                edge_indices.update([row1[0], row1[-1]])
+            if len(row2) >= 5:
+                edge_indices.update([row2[0], row2[-1]])
+        else:
+            edge_indices = {0, len(ordered) - 1} if len(ordered) >= 8 else set()
+
+        drop_indices: set[int] = set()
+        for idx in edge_indices:
+            det = ordered[idx]
+            rc = raw_confs[idx]
+            ct = contrasts[idx]
+            at_outer_edge = plate_w > 0 and (det.cx < 0.12 * plate_w or det.cx > 0.88 * plate_w)
+            low_contrast = med_contrast > 0 and ct < 0.62 * med_contrast
+            if rc < 0.12 and (low_contrast or at_outer_edge or det.det_conf < 0.55):
+                drop_indices.add(idx)
+
+        if not drop_indices or (len(ordered) - len(drop_indices)) < 6:
+            return ordered, line_count, False
+
+        kept = [d for i, d in enumerate(ordered) if i not in drop_indices]
+        new_ordered, new_lc = sort_characters_vn_plate(kept)
+        return new_ordered, new_lc, True
 
     def recognize_plate_crop(
         self,
@@ -929,6 +1005,26 @@ class CustomCharALPR:
                 "engine": seg_engine,
             }
 
+        # Nếu nền biển trắng bị cắt sát khiến _deskew_plate_if_tilted không xoay được,
+        # dùng chính độ dốc của các box ký tự đã tách để xoay thẳng biển số trước khi trích xuất HOG.
+        slope = _estimate_plate_slope(detections)
+        angle_deg = float(np.degrees(np.arctan(slope))) if abs(slope) > 1e-4 else 0.0
+        if cv2 is not None and 2.5 <= abs(angle_deg) <= 24.0:
+            wh, ww = working_plate.shape[:2]
+            rot_mat = cv2.getRotationMatrix2D((ww / 2.0, wh / 2.0), angle_deg, 1.0)
+            rotated = cv2.warpAffine(
+                working_plate,
+                rot_mat,
+                (ww, wh),
+                flags=cv2.INTER_CUBIC,
+                borderMode=cv2.BORDER_REPLICATE,
+            )
+            rot_dets, rot_engine = self.detect_characters(rotated)
+            if len(rot_dets) >= max(len(detections), 6):
+                working_plate = rotated
+                detections = rot_dets
+                seg_engine = rot_engine
+
         ordered, line_count = sort_characters_vn_plate(detections)
         ordered, line_count = _prune_row_outliers(ordered, line_count)
 
@@ -940,6 +1036,22 @@ class CustomCharALPR:
 
         if hasattr(self._svm_model, "predict_proba"):
             probs = self._svm_model.predict_proba(features)
+            ordered_clean, line_count_clean, dropped = self._drop_edge_noise_boxes(
+                ordered,
+                probs,
+                working_plate.shape[1] if working_plate is not None else 0,
+                line_count,
+            )
+            if dropped:
+                ordered = ordered_clean
+                line_count = line_count_clean
+                features = np.vstack([
+                    extract_char_hog_features(det.crop, size=CHAR_IMAGE_SIZE)
+                    for det in ordered
+                ])
+                probs = self._svm_model.predict_proba(features)
+                rows = [det.row for det in ordered]
+
             classes = list(self._svm_model.classes_)
             plate, mean_conf, details = decode_plate_with_constraints(
                 probs,
