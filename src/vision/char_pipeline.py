@@ -1160,7 +1160,7 @@ class CustomCharALPR:
         return cv2.addWeighted(crop, 1.65, blur, -0.65, 0)
 
     def _predict_proba_tta(self, detections: Sequence[CharDetection]) -> np.ndarray:
-        """Test-Time Augmentation (ảnh gốc + ảnh làm sắc nét) trong 1 batch để tăng độ tin cậy."""
+        """Kết hợp xác suất SVM từ ảnh gốc và ảnh nét chữ đã tách nền."""
         n = len(detections)
         orig_feats = np.vstack([
             extract_char_hog_features(det.crop, size=CHAR_IMAGE_SIZE)
@@ -1169,18 +1169,41 @@ class CustomCharALPR:
         if cv2 is None:
             return self._svm_model.predict_proba(orig_feats)
 
-        sharp_feats = np.vstack([
-            extract_char_hog_features(self._sharpen_crop(det.crop), size=CHAR_IMAGE_SIZE)
-            for det in detections
-        ])
-        both_probs = self._svm_model.predict_proba(np.vstack([orig_feats, sharp_feats]))
+        glyph_features = []
+        for det in detections:
+            gray = cv2.cvtColor(det.crop, cv2.COLOR_BGR2GRAY) if det.crop.ndim == 3 else det.crop
+            _, mask = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+            count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+            glyph = det.crop
+            if count > 1:
+                component = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+                x, y, w, h, _ = stats[component]
+                if h >= 0.55 * gray.shape[0] and w >= 0.2 * gray.shape[1]:
+                    ink = labels[y:y+h, x:x+w] == component
+                    glyph = np.where(ink, 0, 255).astype(np.uint8)
+                    px, py = max(1, round(w * 0.06)), max(1, round(h * 0.06))
+                    glyph = cv2.copyMakeBorder(glyph, py, py, px, px, cv2.BORDER_CONSTANT, value=255)
+            glyph_features.append(extract_char_hog_features(glyph, size=CHAR_IMAGE_SIZE))
+        both_probs = self._svm_model.predict_proba(np.vstack([orig_feats, glyph_features]))
         p_orig = both_probs[:n]
-        p_sharp = both_probs[n:]
-
-        # Nếu bản làm sắc nét cho đỉnh xác suất rõ rệt hơn ảnh gốc (ảnh bị mờ), ưu tiên trọng số cao hơn
-        sharp_gain = np.max(p_sharp, axis=1) > (np.max(p_orig, axis=1) + 0.08)
-        w_sharp = np.where(sharp_gain, 0.65, 0.45)[:, None]
-        return (1.0 - w_sharp) * p_orig + w_sharp * p_sharp
+        p_glyph = both_probs[n:]
+        weight = np.where(p_glyph.max(axis=1) > p_orig.max(axis=1), 0.75, 0.4)[:, None]
+        combined = (1 - weight) * p_orig + weight * p_glyph
+        # Thresholding can break thin strokes. Recheck uncertain disagreements
+        # on grayscale intensities with mild smoothing before choosing the class.
+        uncertain = np.flatnonzero(
+            (combined.max(axis=1) < 0.5) & (p_orig.argmax(axis=1) != p_glyph.argmax(axis=1))
+        )
+        if uncertain.size:
+            smooth_features = [
+                extract_char_hog_features(cv2.GaussianBlur(detections[i].crop, (3, 3), 0))
+                for i in uncertain
+            ]
+            smooth = self._svm_model.predict_proba(np.vstack(smooth_features))
+            agreement = smooth.argmax(axis=1) == p_orig[uncertain].argmax(axis=1)
+            indices = uncertain[agreement]
+            combined[indices] = (combined[indices] + smooth[agreement]) / 2
+        return combined
 
     def recognize_plate_crop(
         self,
@@ -1197,6 +1220,29 @@ class CustomCharALPR:
                 "engine": "custom_unavailable",
             }
 
+        def read(view):
+            return self._read_plate_view(view, include_char_crops_b64)
+
+        result = read(plate_bgr)
+        if cv2 is None or plate_bgr is None or not plate_bgr.size:
+            return result
+        height, width = plate_bgr.shape[:2]
+        if not 0.96 <= width / height <= 1.04 or width < 32:
+            return result
+
+        # Square exports can stretch both one-row and two-row plates vertically.
+        def score(candidate):
+            length = len(candidate["plate"])
+            return candidate["confidence"] - 0.15 * max(0, 7 - length, length - 9)
+
+        for aspect in (1.4, 4.4):
+            restored = cv2.resize(plate_bgr, (width, round(width / aspect)), interpolation=cv2.INTER_AREA)
+            candidate = read(restored)
+            if score(candidate) > score(result):
+                result = candidate
+        return result
+
+    def _read_plate_view(self, plate_bgr: np.ndarray, include_char_crops_b64: bool) -> dict[str, Any]:
         working_plate = plate_bgr
         # Phóng to ảnh biển số chụp xa (độ phân giải thấp) trước khi xoay thẳng và cắt ký tự:
         # khi mỗi ký tự chỉ rộng 5-7px, làm tròn tọa độ box (±1-2px) và warpAffine dễ làm dính

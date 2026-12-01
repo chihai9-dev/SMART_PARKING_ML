@@ -35,17 +35,33 @@
     "Y",
     "Z"
   ],
-  "train_samples": 14823,
-  "test_samples": 1506,
+  "train_samples": 10331,
+  "test_samples": 1508,
   "winner": "SVM_RBF",
   "algorithms": {
     "SVM_RBF": {
-      "accuracy": 0.964143,
-      "precision_macro": 0.945662,
-      "recall_macro": 0.955781,
-      "f1_macro": 0.947415,
-      "ms_per_char": 6.7071,
-      "train_seconds": 188.08
+      "accuracy": 0.9675066312997348,
+      "f1_macro": 0.9537213664549883,
+      "valid_macro_f1": 0.974668359830814,
+      "search_seconds": 1884.0404254559999
+    },
+    "LDA": {
+      "accuracy": 0.9456233421750663,
+      "f1_macro": 0.912032479792668,
+      "valid_macro_f1": 0.9315556548055476,
+      "search_seconds": 1862.3726453969998
+    },
+    "DecisionTree": {
+      "accuracy": 0.8096816976127321,
+      "f1_macro": 0.7452665068303956,
+      "valid_macro_f1": 0.7641154912598604,
+      "search_seconds": 1873.0810348159998
+    },
+    "LogisticRegression": {
+      "accuracy": 0.9562334217506632,
+      "f1_macro": 0.9355600280684063,
+      "valid_macro_f1": 0.9489180561642439,
+      "search_seconds": 1869.8949457969998
     }
   }
 }

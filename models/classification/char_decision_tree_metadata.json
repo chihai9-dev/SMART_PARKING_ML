@@ -1,0 +1,60 @@
+{
+  "algorithm": "HOG + Decision Tree",
+  "model_artifact": "char_decision_tree_model.joblib",
+  "model_sha256": "82c6345d50b2bff73e6666e5aca13fdc43d84f6dc8266d269d5e32c35afe3abb",
+  "feature_dim": 324,
+  "char_image_size": [
+    32,
+    32
+  ],
+  "classes": [
+    "0",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "K",
+    "L",
+    "M",
+    "N",
+    "P",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "X",
+    "Y",
+    "Z"
+  ],
+  "chosen_parameters": {
+    "parameters": {
+      "max_depth": null,
+      "min_samples_leaf": 3
+    },
+    "valid_macro_f1": 0.7641154912598604,
+    "valid_macro_f1_std": 0.013404603020319011
+  },
+  "test_metrics": {
+    "accuracy": 0.8096816976127321,
+    "macro_f1": 0.7452665068303956
+  },
+  "runtime": {
+    "python": "3.13.18",
+    "scikit_learn": "1.6.1"
+  },
+  "created_at_utc": "2026-12-01T12:39:30.470120+00:00"
+}

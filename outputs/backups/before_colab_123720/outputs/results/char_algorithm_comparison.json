@@ -1,0 +1,51 @@
+{
+  "feature_extractor": "HOG (32x32, cell=8x8, block=16x16, nbins=9 -> 324 dims)",
+  "evaluation_source": "real_presplit",
+  "num_classes": 31,
+  "classes": [
+    "0",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "K",
+    "L",
+    "M",
+    "N",
+    "P",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "X",
+    "Y",
+    "Z"
+  ],
+  "train_samples": 14823,
+  "test_samples": 1506,
+  "winner": "SVM_RBF",
+  "algorithms": {
+    "SVM_RBF": {
+      "accuracy": 0.964143,
+      "precision_macro": 0.945662,
+      "recall_macro": 0.955781,
+      "f1_macro": 0.947415,
+      "ms_per_char": 6.7071,
+      "train_seconds": 188.08
+    }
+  }
+}

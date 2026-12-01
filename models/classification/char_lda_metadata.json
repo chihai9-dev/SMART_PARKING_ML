@@ -1,0 +1,59 @@
+{
+  "algorithm": "HOG + LDA (ph\u00e2n t\u00edch ph\u00e2n bi\u1ec7t tuy\u1ebfn t\u00ednh)",
+  "model_artifact": "char_lda_model.joblib",
+  "model_sha256": "699b96c3f7e9580e0828f44d346be7c15fc7b8f84f411754961545966eba9fd3",
+  "feature_dim": 324,
+  "char_image_size": [
+    32,
+    32
+  ],
+  "classes": [
+    "0",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "K",
+    "L",
+    "M",
+    "N",
+    "P",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "X",
+    "Y",
+    "Z"
+  ],
+  "chosen_parameters": {
+    "parameters": {
+      "shrinkage": "auto"
+    },
+    "valid_macro_f1": 0.9315556548055476,
+    "valid_macro_f1_std": 0.002056044619710297
+  },
+  "test_metrics": {
+    "accuracy": 0.9456233421750663,
+    "macro_f1": 0.912032479792668
+  },
+  "runtime": {
+    "python": "3.13.16",
+    "scikit_learn": "1.6.1"
+  },
+  "created_at_utc": "2026-12-01T12:36:21.233364+00:00"
+}

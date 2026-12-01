@@ -72,6 +72,9 @@ function CharacterSegmentationSection({
 
   const charModels = [
     { key: 'SVM_RBF', label: 'HOG + SVM (RBF)' },
+    { key: 'LogisticRegression', label: 'HOG + Logistic Regression' },
+    { key: 'LDA', label: 'HOG + LDA' },
+    { key: 'DecisionTree', label: 'HOG + Decision Tree' },
   ]
 
   const renderRow = (items: SegmentedCharacter[], rowTitle: string, rowBadgeClass: string) => (
