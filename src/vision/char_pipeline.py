@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -1248,16 +1249,36 @@ class CustomCharALPR:
             return result
 
         # Square exports can stretch both one-row and two-row plates vertically.
-        def score(candidate):
-            length = len(candidate["plate"])
-            return candidate["confidence"] - 0.15 * max(0, 7 - length, length - 9)
-
-        for aspect in (1.4, 4.4):
+        candidates = [result]
+        for aspect in (1.4, 4.4, 2.0, 3.2, 5.6):
             restored = cv2.resize(plate_bgr, (width, round(width / aspect)), interpolation=cv2.INTER_AREA)
-            candidate = read(restored)
-            if score(candidate) > score(result):
-                result = candidate
-        return result
+            candidates.append(read(restored))
+        if width > 192:
+            for aspect in (1.4, 2.0, 4.4):
+                compact = cv2.resize(plate_bgr, (192, round(192 / aspect)), interpolation=cv2.INTER_AREA)
+                candidates.append(read(compact))
+        if width >= 240:
+            gray = cv2.cvtColor(plate_bgr, cv2.COLOR_BGR2GRAY)
+            contrast = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4))
+            for aspect in (1.4, 2.0, 4.4):
+                compact_gray = cv2.resize(gray, (240, round(240 / aspect)), interpolation=cv2.INTER_AREA)
+                enhanced = cv2.cvtColor(contrast.apply(compact_gray), cv2.COLOR_GRAY2BGR)
+                candidates.append(read(enhanced))
+
+        def score(candidate):
+            plate = candidate["plate"]
+            length = len(plate)
+            agreement = 0.0
+            for other in candidates:
+                other_plate = other["plate"]
+                if length and len(other_plate) == length:
+                    matches = sum(a == b for a, b in zip(plate, other_plate))
+                    agreement += other["confidence"] * matches / length
+            length_penalty = 0.15 * max(0, 7 - length, length - 9)
+            format_bonus = 0.3 if re.fullmatch(r"[0-9]{2}[A-Z][A-Z0-9]?[0-9]{4,5}", plate) else 0.0
+            return candidate["confidence"] + agreement / len(candidates) + format_bonus - length_penalty
+
+        return max(candidates, key=score)
 
     def _read_plate_view(self, plate_bgr: np.ndarray, include_char_crops_b64: bool) -> dict[str, Any]:
         working_plate = plate_bgr
