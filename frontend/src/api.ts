@@ -46,6 +46,7 @@ export type CharAlgorithmComparisonReport = {
   classes?: string[]
   train_samples?: number
   test_samples?: number
+  speed_benchmark?: { scope: string; samples: number; batch_size: number }
   winner?: string
   algorithms?: Record<string, CharAlgorithmMetrics>
 }

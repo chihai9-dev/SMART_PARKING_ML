@@ -212,6 +212,12 @@ function CharacterSegmentationSection({
               </tbody>
             </table>
           </div>
+          {charComparison.speed_benchmark?.scope === 'classifier_predict' && (
+            <p>
+              Tốc độ đo trên CPU với {charComparison.speed_benchmark.samples.toLocaleString('vi-VN')} ký tự kiểm thử.
+              Mỗi lượt phân loại {charComparison.speed_benchmark.batch_size} ký tự từ đặc trưng HOG đã tính sẵn.
+            </p>
+          )}
         </div>
       )}
     </section>

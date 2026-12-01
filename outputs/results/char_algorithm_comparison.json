@@ -43,25 +43,41 @@
       "accuracy": 0.9675066312997348,
       "f1_macro": 0.9537213664549883,
       "valid_macro_f1": 0.974668359830814,
-      "search_seconds": 1884.0404254559999
+      "search_seconds": 1884.0404254559999,
+      "ms_per_char": 2.795306
     },
     "LDA": {
       "accuracy": 0.9456233421750663,
       "f1_macro": 0.912032479792668,
       "valid_macro_f1": 0.9315556548055476,
-      "search_seconds": 1862.3726453969998
+      "search_seconds": 1862.3726453969998,
+      "ms_per_char": 0.174431
     },
     "DecisionTree": {
       "accuracy": 0.8096816976127321,
       "f1_macro": 0.7452665068303956,
       "valid_macro_f1": 0.7641154912598604,
-      "search_seconds": 1873.0810348159998
+      "search_seconds": 1873.0810348159998,
+      "ms_per_char": 0.181851
     },
     "LogisticRegression": {
       "accuracy": 0.9562334217506632,
       "f1_macro": 0.9355600280684063,
       "valid_macro_f1": 0.9489180561642439,
-      "search_seconds": 1869.8949457969998
+      "search_seconds": 1869.8949457969998,
+      "ms_per_char": 0.410949
     }
+  },
+  "speed_benchmark": {
+    "scope": "classifier_predict",
+    "samples": 3208,
+    "batch_size": 1,
+    "statistic": "median_of_run_means",
+    "repeats": 3,
+    "threads": 1,
+    "platform": "Windows-11-10.0.26300-SP0",
+    "cpu": "Intel64 Family 6 Model 165 Stepping 2, GenuineIntel",
+    "scikit_learn": "1.6.1",
+    "numpy": "2.5.4"
   }
 }
