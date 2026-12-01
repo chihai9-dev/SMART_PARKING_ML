@@ -1203,6 +1203,23 @@ class CustomCharALPR:
             agreement = smooth.argmax(axis=1) == p_orig[uncertain].argmax(axis=1)
             indices = uncertain[agreement]
             combined[indices] = (combined[indices] + smooth[agreement]) / 2
+        # For a moderately confident binary reading, check whether sharpening
+        # preserves the competing grayscale reading before trusting the mask.
+        disputed = np.flatnonzero(
+            np.asarray([d.crop.shape[0] <= CHAR_IMAGE_SIZE[1] for d in detections])
+            & (p_orig.argmax(axis=1) != p_glyph.argmax(axis=1))
+            & (combined.max(axis=1) >= 0.5)
+            & (combined.max(axis=1) < 0.6)
+            & (combined.argmax(axis=1) == p_glyph.argmax(axis=1))
+        )
+        if disputed.size:
+            sharp = self._svm_model.predict_proba(np.vstack([
+                extract_char_hog_features(self._sharpen_crop(detections[i].crop))
+                for i in disputed
+            ]))
+            agrees = sharp.argmax(axis=1) == p_orig[disputed].argmax(axis=1)
+            ids = disputed[agrees]
+            combined[ids] = (combined[ids] + 2 * p_orig[ids] + 2 * sharp[agrees]) / 5
         return combined
 
     def recognize_plate_crop(
