@@ -4,13 +4,8 @@ export type PlateScanDto = {
   confidence: number
   imagePath?: string | null
   cropImagePath?: string | null
-  plateColor?: PlateColorResult
-  plateColorCode?: string | null
-  plateColorLabel?: string | null
-  plateColorConfidence?: number | null
   scanTime: string
   note?: string | null
-  colorCode?: string | null
   createdAt?: string
 }
 
@@ -18,82 +13,6 @@ export type PlateScanStats = {
   totalScans: number
   todayScans: number
   averageConfidence: number
-}
-
-export type PlateColorResult = {
-  color_code?: string
-  color_label?: string
-  confidence?: number
-  probabilities?: Record<string, number>
-  algorithm?: string
-  message?: string
-  scope_status?: string
-  features?: Record<string, number>
-  comparison?: PlateColorResult
-}
-
-export type ClassifierMetrics = {
-  accuracy?: number
-  precision_macro?: number
-  recall_macro?: number
-  f1_macro?: number
-  labels?: string[]
-  confusion_matrix?: number[][]
-  per_class?: Record<string, {
-    precision: number
-    recall: number
-    f1_score: number
-    support: number
-  }>
-}
-
-export type ClassifierEvaluation = {
-  mean_confidence?: number
-  mean_confidence_correct?: number | null
-  mean_confidence_incorrect?: number | null
-  median_ms_per_image?: number
-  mean_ms_per_image?: number
-  p95_ms_per_image?: number
-  timing_repeats_per_image?: number
-  timing_scope?: string
-}
-
-export type RepeatedEvaluationSummary = {
-  run_count?: number
-  method?: string
-  evaluation_source?: string
-  stability_metric?: string
-  stability_leader?: string | null
-  stability_outcome?: string
-  quality_leader?: string | null
-  quality_outcome?: string
-  latency_note?: string
-  caveat?: string
-  summary?: Record<string, {
-    accuracy_mean?: number
-    accuracy_std?: number
-    f1_macro_mean?: number
-    f1_macro_std?: number
-    median_ms_per_image_mean?: number
-    median_ms_per_image_std?: number
-  }>
-}
-
-export type AlgorithmComparisonReport = {
-  winner?: string | null
-  outcome?: string
-  evaluation_source?: string
-  caveat?: string
-  train_samples?: number
-  test_samples?: number
-  test_real_samples?: number
-  test_synthetic_samples?: number
-  repeated_evaluation?: RepeatedEvaluationSummary
-  algorithms?: Record<string, {
-    model_version?: string
-    metrics?: ClassifierMetrics
-    evaluation?: ClassifierEvaluation
-  }>
 }
 
 export type SegmentedCharacter = {
@@ -144,7 +63,6 @@ export type PlatePreview = {
   crop_jpeg_b64?: string
   annotated_jpeg_b64?: string
   bbox?: number[]
-  plate_color?: PlateColorResult
   [key: string]: unknown
 }
 
@@ -165,8 +83,6 @@ export type ScanResult = {
   crop_path?: string
   database_saved?: boolean
   database_message?: string | null
-  plate_color?: PlateColorResult
-  algorithm_comparison?: AlgorithmComparisonReport | null
   char_algorithm_comparison?: CharAlgorithmComparisonReport | null
   [key: string]: unknown
 }

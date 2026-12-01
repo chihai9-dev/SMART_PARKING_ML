@@ -46,22 +46,6 @@
       "f1_macro": 0.947415,
       "ms_per_char": 6.7071,
       "train_seconds": 188.08
-    },
-    "RandomForest": {
-      "accuracy": 0.954847,
-      "precision_macro": 0.929492,
-      "recall_macro": 0.937397,
-      "f1_macro": 0.928123,
-      "ms_per_char": 0.2145,
-      "train_seconds": 47.24
-    },
-    "KNN": {
-      "accuracy": 0.946215,
-      "precision_macro": 0.90884,
-      "recall_macro": 0.940202,
-      "f1_macro": 0.916948,
-      "ms_per_char": 1.1245,
-      "train_seconds": 0.25
     }
   }
 }

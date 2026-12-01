@@ -7,9 +7,7 @@ import {
   scanPlate,
 } from './api'
 import type {
-  AlgorithmComparisonReport,
   CharAlgorithmComparisonReport,
-  PlateColorResult,
   PlatePreview,
   PlateScanDto,
   PlateScanStats,
@@ -34,7 +32,7 @@ const pageDetails: Record<MenuId, { title: string; description: string }> = {
   },
   upload: {
     title: 'Tải ảnh và nhận diện',
-    description: 'Tải ảnh lên để YOLOv8 cắt biển số, tách rời từng ảnh ký tự, sắp xếp chuẩn 1–2 dòng từ trên xuống dưới, nhận dạng HOG + SVM và phân loại màu nền.',
+    description: 'Tải ảnh lên để YOLOv8 cắt biển số, tách rời từng ảnh ký tự, sắp xếp chuẩn 1–2 dòng từ trên xuống dưới và nhận dạng bằng HOG + SVM.',
   },
   history: {
     title: 'Nhật ký nhận diện',
@@ -48,153 +46,6 @@ const pageDetails: Record<MenuId, { title: string; description: string }> = {
     title: 'Trạng thái hệ thống',
     description: 'Kiểm tra trạng thái các dịch vụ Python AI, .NET Web API và SQL Server.',
   },
-}
-
-// ─── Color badge helpers ───────────────────────────────────────────────────
-const COLOR_CFG: Record<string, { bg: string; border: string; text: string; label: string }> = {
-  White:  { bg: '#f0f0f0', border: '#ccc',    text: '#333',    label: 'Trắng' },
-  Yellow: { bg: '#fbbf24', border: '#d97706',  text: '#7c3800', label: 'Vàng' },
-}
-
-function ColorBadge({ color }: { color?: PlateColorResult | null }) {
-  if (color?.scope_status === 'unsupported_color') {
-    return <span style={{ fontSize: 11, color: '#b45309', fontWeight: 600 }}>Ngoài phạm vi hỗ trợ</span>
-  }
-  if (!color || !color.color_code || color.color_code === 'Unknown') {
-    return <span style={{ fontSize: 11, color: '#999', fontStyle: 'italic' }}>Chưa phân loại</span>
-  }
-  const cfg = COLOR_CFG[color.color_code]
-  if (!cfg) {
-    return <span style={{ fontSize: 11, color: '#b45309', fontWeight: 600 }}>Ngoài phạm vi hỗ trợ</span>
-  }
-  const pct = typeof color.confidence === 'number' ? (color.confidence * 100).toFixed(0) + '%' : ''
-  return (
-    <span style={{
-      display: 'inline-flex', alignItems: 'center', gap: 4,
-      background: cfg.bg, color: cfg.text, border: `1px solid ${cfg.border}`,
-      padding: '2px 10px', borderRadius: 12, fontSize: 12, fontWeight: 600,
-    }}>
-      {cfg.label}
-      {pct && <span style={{ opacity: 0.75, fontWeight: 400, marginLeft: 2 }}>({pct})</span>}
-    </span>
-  )
-}
-
-function ClassifierResultTable({ title, color }: { title: string; color?: PlateColorResult }) {
-  return (
-    <div className="classifier-result-table">
-      <h4>{title}</h4>
-      <table>
-        <tbody>
-          <tr>
-            <th>Thuật toán</th>
-            <td>{color?.algorithm ?? title}</td>
-          </tr>
-          <tr>
-            <th>Màu dự đoán</th>
-            <td><ColorBadge color={color} /></td>
-          </tr>
-          <tr>
-            <th>Độ tin cậy</th>
-            <td>{typeof color?.confidence === 'number' ? `${(color.confidence * 100).toFixed(1)}%` : '\u2014'}</td>
-          </tr>
-          {color?.message && (
-            <tr>
-              <th>Phạm vi</th>
-              <td>{color.message}</td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-    </div>
-  )
-}
-
-function ModelEvaluationTable({ report }: { report?: AlgorithmComparisonReport | null }) {
-  const repeated = report?.repeated_evaluation
-  const summary = repeated?.summary
-  const models = [
-    { key: 'RandomForestClassifier', label: 'Random Forest' },
-    { key: 'KNeighborsClassifier', label: 'KNN' },
-  ]
-  const fastest = models.reduce((best, model) => {
-    const latency = summary?.[model.key]?.median_ms_per_image_mean
-    const bestLatency = summary?.[best.key]?.median_ms_per_image_mean
-    return typeof latency === 'number' && (typeof bestLatency !== 'number' || latency < bestLatency)
-      ? model
-      : best
-  })
-  const mostStable = models.reduce((best, model) => {
-    const variation = summary?.[model.key]?.f1_macro_std
-    const bestVariation = summary?.[best.key]?.f1_macro_std
-    return typeof variation === 'number' && (typeof bestVariation !== 'number' || variation < bestVariation)
-      ? model
-      : best
-  })
-  const sameRecommendation = summary
-    && typeof summary[fastest.key]?.median_ms_per_image_mean === 'number'
-    && typeof summary[mostStable.key]?.f1_macro_std === 'number'
-    && fastest.key === mostStable.key
-  const fastestLatency = summary?.[fastest.key]?.median_ms_per_image_mean
-
-  return (
-    <section className="model-evaluation">
-      <h4>Kết luận so sánh mô hình</h4>
-      {summary && repeated ? (
-        <>
-          <div className="model-evaluation-table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Mô hình</th>
-                  <th>Độ chính xác trung bình</th>
-                  <th>Macro-F1 trung bình ± độ lệch chuẩn</th>
-                  <th>Tốc độ trung bình (ms/ảnh)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {models.map(({ key, label }) => {
-                  const metrics = summary[key]
-                  return (
-                    <tr key={key}>
-                      <th>{label}</th>
-                      <td>
-                        {typeof metrics?.accuracy_mean === 'number'
-                          ? `${(metrics.accuracy_mean * 100).toFixed(2)}%`
-                          : '—'}
-                      </td>
-                      <td>
-                        {typeof metrics?.f1_macro_mean === 'number' && typeof metrics.f1_macro_std === 'number'
-                          ? `${(metrics.f1_macro_mean * 100).toFixed(2)}% ± ${(metrics.f1_macro_std * 100).toFixed(2)}%`
-                          : '—'}
-                      </td>
-                      <td>
-                        {typeof metrics?.median_ms_per_image_mean === 'number'
-                          ? metrics.median_ms_per_image_mean.toFixed(2)
-                          : '—'}
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-          <div className="model-verdict">
-            <strong>
-              {sameRecommendation
-                ? `${fastest.label} nhanh nhất và ổn định hơn`
-                : `Nhanh nhất: ${fastest.label} · Ổn định nhất: ${mostStable.label}`}
-            </strong>
-            {typeof fastestLatency === 'number' && repeated.run_count
-              ? <span>{fastestLatency.toFixed(2)} ms/ảnh · {repeated.run_count} lần huấn luyện</span>
-              : null}
-          </div>
-        </>
-      ) : (
-        <p className="evaluation-caveat">Chưa có báo cáo so sánh. Hãy chạy `python train_plate_color.py`.</p>
-      )}
-    </section>
-  )
 }
 
 function CharacterSegmentationSection({
@@ -221,8 +72,6 @@ function CharacterSegmentationSection({
 
   const charModels = [
     { key: 'SVM_RBF', label: 'HOG + SVM (RBF)' },
-    { key: 'RandomForest', label: 'HOG + Random Forest' },
-    { key: 'KNN', label: 'HOG + KNN (k=5)' },
   ]
 
   const renderRow = (items: SegmentedCharacter[], rowTitle: string, rowBadgeClass: string) => (
@@ -380,11 +229,6 @@ function formatDateTime(value?: string | null) {
 function formatPlate(plate?: string | null) {
   if (!plate) return 'CHƯA RÕ'
   return plate.toUpperCase()
-}
-
-function colorCodeToLabel(code?: string | null) {
-  if (!code || code === 'Unknown') return null
-  return COLOR_CFG[code]?.label ?? 'Ngoài phạm vi hỗ trợ'
 }
 
 async function optimizeImageForUpload(file: File, maxSide = 4096): Promise<Blob> {
@@ -580,10 +424,7 @@ export default function App() {
             try {
               const scanRes = await scanPlate(frameBlob)
               setRefreshKey(k => k + 1)
-              const colorLabel = scanRes.plate_color?.color_code && scanRes.plate_color.color_code !== 'Unknown'
-                ? ' - ' + (colorCodeToLabel(scanRes.plate_color.color_code) ?? '')
-                : ''
-              setCameraStatus(`Đã lưu biển số ${rawPlate}${colorLabel} vào cơ sở dữ liệu thành công!`)
+              setCameraStatus(`Đã lưu biển số ${rawPlate} vào cơ sở dữ liệu thành công!`)
               setLastSavedScan({
                 scanId: Date.now(),
                 plate: scanRes.plate || rawPlate,
@@ -591,7 +432,6 @@ export default function App() {
                 cropImagePath: scanRes.crop_path ? `/scan-image/${(scanRes.crop_path as string).split(/[\\/]/).pop()}` : null,
                 scanTime: new Date().toISOString(),
                 note: 'Tự động quét từ camera',
-                colorCode: scanRes.plate_color?.color_code ?? null,
               })
             } catch (saveErr) {
               lastProcessedPlate.current = ''
@@ -661,11 +501,10 @@ export default function App() {
 
   function handleExportCsv() {
     if (scans.length === 0) { alert('Không có dữ liệu để xuất tệp.'); return }
-    const headers = ['Mã lượt quét', 'Biển số', 'Màu biển số', 'Độ tin cậy', 'Thời gian quét', 'Ghi chú']
+    const headers = ['Mã lượt quét', 'Biển số', 'Độ tin cậy', 'Thời gian quét', 'Ghi chú']
     const rows = scans.map(s => [
       s.scanId,
       `"${s.plate}"`,
-      `"${colorCodeToLabel(s.colorCode) ?? 'Chưa phân loại'}"`,
       `"${(s.confidence * 100).toFixed(1)}%"`,
       `"${formatDateTime(s.scanTime)}"`,
       `"${s.note || ''}"`,
@@ -758,7 +597,7 @@ export default function App() {
               <div className="panel-header">
                 <div>
                   <h3>Quét camera theo thời gian thực</h3>
-                  <p>YOLOv8 cắt vùng biển số, tách từng ảnh ký tự 1–2 dòng, HOG + SVM đọc ký tự và Random Forest phân loại màu.</p>
+                  <p>YOLOv8 cắt vùng biển số, tách từng ảnh ký tự 1–2 dòng, sau đó HOG + SVM đọc và ghép thành biển số.</p>
                 </div>
                 <span className={cameraOn ? 'status-pill status-open' : 'status-pill status-closed'}>
                   {cameraOn ? 'Đang hoạt động' : 'Camera đã tắt'}
@@ -833,12 +672,6 @@ export default function App() {
                       </span>
                     </div>
                   </div>
-                  <div>
-                    <span className="result-caption">Màu biển số</span>
-                    <div style={{ marginTop: 8 }}>
-                      <ColorBadge color={latestPreview.plate_color} />
-                    </div>
-                  </div>
                   {latestPreview.characters && latestPreview.characters.length > 0 && (
                     <div style={{ gridColumn: '1 / -1', borderTop: '1px solid #ece6f4', paddingTop: 8 }}>
                       <span className="result-caption">
@@ -890,12 +723,6 @@ export default function App() {
                       <div style={{ fontSize: 12, color: '#665d75', display: 'flex', flexDirection: 'column', gap: 6 }}>
                         <div><strong>Thời gian:</strong> {formatDateTime(lastSavedScan.scanTime)}</div>
                         <div><strong>Độ tin cậy:</strong> {(lastSavedScan.confidence * 100).toFixed(1)}%</div>
-                        {lastSavedScan.colorCode && lastSavedScan.colorCode !== 'Unknown' && (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <strong>Màu biển số:</strong>
-                            <ColorBadge color={{ color_code: lastSavedScan.colorCode }} />
-                          </div>
-                        )}
                       </div>
                     </div>
                   ) : (
@@ -913,7 +740,7 @@ export default function App() {
                     <li>Webcam liên tục chụp khung hình và gửi đến Python AI Service.</li>
                     <li><strong>YOLOv8</strong> phát hiện và cắt riêng vùng ảnh biển số.</li>
                     <li><strong>Tách từng ký tự &amp; Sắp xếp 1–2 dòng:</strong> chia ảnh biển số thành từng ảnh ký tự nhỏ, bù góc nghiêng và sắp thứ tự từ dòng trên xuống dòng dưới, trái sang phải.</li>
-                    <li><strong>HOG + SVM</strong> phân loại từng ảnh ký tự kết hợp luật vị trí biển số VN; <strong>Random Forest &amp; KNN</strong> phân loại nền trắng/vàng.</li>
+                    <li><strong>HOG + SVM-RBF</strong> nhận dạng từng ảnh ký tự, áp dụng luật vị trí biển số Việt Nam rồi ghép các ký tự theo thứ tự đọc.</li>
                     <li>Khi kết quả khớp trong <strong>3 khung hình liên tiếp</strong>, hệ thống gửi lượt nhận diện sang <strong>.NET API</strong> để lưu vào <strong>SQL Server</strong>.</li>
                   </ol>
                 </div>
@@ -1030,30 +857,6 @@ export default function App() {
                                 : 'Tự động'}
                           </strong>
                         </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span style={{ color: '#746c84' }}>Màu biển số:</span>
-                          <ColorBadge color={uploadResult.plate_color} />
-                        </div>
-                        {uploadResult.plate_color?.probabilities && (
-                          <div style={{ background: '#f7f5fb', borderRadius: 6, padding: '8px 10px', marginTop: 4 }}>
-                            <div style={{ color: '#746c84', marginBottom: 4, fontWeight: 600 }}>Xác suất dự đoán:</div>
-                            {Object.entries(uploadResult.plate_color.probabilities)
-                              .sort((a, b) => b[1] - a[1])
-                              .map(([cls, prob]) => {
-                                const cfg = COLOR_CFG[cls]
-                                return (
-                                  <div key={cls} style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 }}>
-                                    <div style={{ width: 10, height: 10, borderRadius: 2, background: cfg?.bg ?? '#ccc', border: `1px solid ${cfg?.border ?? '#999'}`, flexShrink: 0 }} />
-                                    <span style={{ color: '#555', minWidth: 60 }}>{cfg?.label ?? cls}:</span>
-                                    <div style={{ flex: 1, background: '#e5e7eb', borderRadius: 4, height: 6 }}>
-                                      <div style={{ width: (prob * 100).toFixed(0) + '%', background: cfg?.bg ?? '#888', height: 6, borderRadius: 4, border: `1px solid ${cfg?.border ?? '#ccc'}` }} />
-                                    </div>
-                                    <span style={{ color: '#777', minWidth: 36, textAlign: 'right' }}>{(prob * 100).toFixed(0)}%</span>
-                                  </div>
-                                )
-                              })}
-                          </div>
-                        )}
                       </div>
 
                       <div style={{ marginTop: 14 }}>
@@ -1073,20 +876,6 @@ export default function App() {
                     onOpenLightbox={setLightbox}
                   />
 
-                  <section className="classifier-comparison">
-                    <h3>Kết quả phân loại màu theo mô hình</h3>
-                    <div className="classifier-results-grid">
-                      <ClassifierResultTable
-                        title="Random Forest"
-                        color={uploadResult.plate_color}
-                      />
-                      <ClassifierResultTable
-                        title="KNN"
-                        color={uploadResult.plate_color?.comparison}
-                      />
-                    </div>
-                    <ModelEvaluationTable report={uploadResult.algorithm_comparison} />
-                  </section>
                 </div>
               )}
             </div>
@@ -1122,7 +911,6 @@ export default function App() {
                       <th style={{ width: 60 }}>#ID</th>
                       <th style={{ width: 80 }}>Ảnh cắt</th>
                       <th>Biển số xe</th>
-                      <th>Màu biển số</th>
                       <th>Độ tin cậy</th>
                       <th>Thời gian nhận diện</th>
                       <th>Ghi chú</th>
@@ -1142,7 +930,6 @@ export default function App() {
                           )}
                         </td>
                         <td><span className="plate-badge plate-badge-sm">{formatPlate(scan.plate)}</span></td>
-                        <td><ColorBadge color={{ color_code: scan.colorCode ?? undefined }} /></td>
                         <td>
                           <span className={`conf-pill ${scan.confidence >= 0.85 ? 'conf-high' : scan.confidence >= 0.7 ? 'conf-mid' : 'conf-low'}`}>
                             {(scan.confidence * 100).toFixed(1)}%
@@ -1181,11 +968,6 @@ export default function App() {
                 <div className="stat-number">{stats?.averageConfidence ? (stats.averageConfidence * 100).toFixed(1) + '%' : '98.5%'}</div>
                 <div className="stat-label">Độ tin cậy OCR trung bình</div>
               </article>
-              <article className="stat-card">
-                <div className="stat-heading"><span className="stat-icon">{'\uD83C\uDFA8'}</span><span>Phân loại màu</span></div>
-                <div className="stat-number">{scans.filter(s => s.colorCode && s.colorCode !== 'Unknown').length}</div>
-                <div className="stat-label">Lượt đã phân loại màu biển số</div>
-              </article>
             </section>
 
             <div className="dashboard-grid">
@@ -1203,53 +985,14 @@ export default function App() {
                     </div>
                   </div>
                   <div style={{ padding: 14, background: '#fcfafd', borderRadius: 8, border: '1px solid #eee8f5' }}>
-                    <strong style={{ fontSize: 13, color: '#443859' }}>2. Tách ảnh ký tự, Sắp xếp 1–2 dòng &amp; Phân loại HOG + SVM:</strong>
+                    <strong style={{ fontSize: 13, color: '#443859' }}>2. Tách ảnh ký tự, Sắp xếp 1–2 dòng &amp; Nhận dạng HOG + SVM:</strong>
                     <div style={{ fontSize: 12, color: '#685d77', marginTop: 4 }}>
                       &bull; Tách biển số thành từng ảnh ký tự riêng biệt (đa tầng hình thái học / YOLOv8n char)<br />
                       &bull; Bù góc nghiêng &amp; K-Means 1D tách chuẩn biển 1 dòng / 2 dòng (đọc từ trên xuống, trái sang phải)<br />
-                      &bull; Trích xuất <strong>HOG 32×32 (324 chiều)</strong> + <strong>SVM (RBF)</strong> (đối sánh Random Forest, KNN) &amp; Constrained Decoding
-                    </div>
-                  </div>
-                  <div style={{ padding: 14, background: '#fcfafd', borderRadius: 8, border: '1px solid #eee8f5' }}>
-                    <strong style={{ fontSize: 13, color: '#443859' }}>3. Bộ phân loại màu biển số:</strong>
-                    <div style={{ fontSize: 12, color: '#685d77', marginTop: 4 }}>
-                      &bull; Mô hình: <strong>Random Forest và KNN</strong> (10 đặc trưng HSV)<br />
-                      &bull; Phạm vi: biển nền trắng và vàng<br />
-                      &bull; File: <code>models/classification/plate_color_model.pkl</code>
+                      &bull; Trích xuất <strong>HOG 32×32 (324 chiều)</strong> + <strong>SVM (RBF)</strong>, áp dụng Constrained Decoding và ghép ký tự thành biển số hoàn chỉnh
                     </div>
                   </div>
                 </div>
-
-                {/* Color distribution */}
-                {scans.length > 0 && (
-                  <div style={{ marginTop: 20 }}>
-                    <strong style={{ fontSize: 13, color: '#443859' }}>Phân bố màu biển số đã nhận diện:</strong>
-                    <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      {Object.entries(COLOR_CFG).map(([code, cfg]) => {
-                        const count = scans.filter(s => s.colorCode === code).length
-                        const pct = scans.length > 0 ? Math.round(count / scans.length * 100) : 0
-                        return (
-                          <div key={code} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
-                            <div style={{ width: 12, height: 12, borderRadius: 2, background: cfg.bg, border: `1px solid ${cfg.border}`, flexShrink: 0 }} />
-                            <span style={{ minWidth: 140, color: '#555' }}>{cfg.label}</span>
-                            <div style={{ flex: 1, background: '#e5e7eb', borderRadius: 4, height: 8 }}>
-                              <div style={{ width: pct + '%', background: cfg.bg, height: 8, borderRadius: 4, border: `1px solid ${cfg.border}`, transition: 'width 0.5s' }} />
-                            </div>
-                            <span style={{ color: '#777', minWidth: 50, textAlign: 'right' }}>{count} ({pct}%)</span>
-                          </div>
-                        )
-                      })}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
-                        <div style={{ width: 12, height: 12, borderRadius: 2, background: '#e5e7eb', border: '1px solid #ccc', flexShrink: 0 }} />
-                        <span style={{ minWidth: 140, color: '#555' }}>Chưa phân loại</span>
-                        <div style={{ flex: 1, background: '#e5e7eb', borderRadius: 4, height: 8 }}>
-                          <div style={{ width: Math.round(scans.filter(s => !s.colorCode || s.colorCode === 'Unknown').length / scans.length * 100) + '%', background: '#9ca3af', height: 8, borderRadius: 4 }} />
-                        </div>
-                        <span style={{ color: '#777', minWidth: 50, textAlign: 'right' }}>{scans.filter(s => !s.colorCode || s.colorCode === 'Unknown').length}</span>
-                      </div>
-                    </div>
-                  </div>
-                )}
               </section>
 
               <section className="panel activity-panel">
@@ -1265,9 +1008,6 @@ export default function App() {
                         <strong>{formatPlate(s.plate)}</strong>
                         <span>
                           Độ tin cậy OCR: {(s.confidence * 100).toFixed(1)}%
-                          {s.colorCode && s.colorCode !== 'Unknown' && (
-                            <> &middot; <ColorBadge color={{ color_code: s.colorCode }} /></>
-                          )}
                         </span>
                       </div>
                       <time>{formatDateTime(s.scanTime)}</time>
@@ -1294,9 +1034,9 @@ export default function App() {
             </div>
             <dl className="settings-list">
               <div><dt>Giao diện người dùng</dt><dd>React 19, TypeScript, Vite (cổng 5173)</dd></div>
-              <div><dt>Dịch vụ AI</dt><dd>Flask, OpenCV, YOLOv8 ONNX, Tách ký tự 1–2 dòng + HOG &amp; SVM, Random Forest và KNN (cổng 5000)</dd></div>
+              <div><dt>Dịch vụ AI</dt><dd>Flask, OpenCV, YOLOv8 ONNX, tách ký tự 1–2 dòng và HOG + SVM-RBF (cổng 5000)</dd></div>
               <div><dt>Mô hình phát hiện biển số</dt><dd>YOLOv8 ONNX (<code>models/vision/best.onnx</code>)</dd></div>
-              <div><dt>Mô hình phân loại màu</dt><dd>Random Forest và KNN, 10 đặc trưng HSV</dd></div>
+              <div><dt>Mô hình nhận dạng ký tự</dt><dd>HOG 324 chiều + SVM-RBF (<code>models/classification/char_svm_weights.npz</code>)</dd></div>
               <div><dt>API nghiệp vụ</dt><dd>ASP.NET Core 10 Web API (cổng 5049)</dd></div>
               <div><dt>Cơ sở dữ liệu</dt><dd>Microsoft SQL Server · SmartParking · bảng PlateScans</dd></div>
               <div><dt>Trạng thái SQL Server</dt><dd>{connected ? `Đã đồng bộ (${scans.length} lượt quét)` : 'Không thể kết nối'}</dd></div>

@@ -1,12 +1,12 @@
 # SmartParking — Nhận diện biển số xe (ALPR)
 
-SmartParking là ứng dụng nhận diện ký tự biển số xe Việt Nam và phân loại màu nền biển số. Phạm vi phân loại màu hiện tại chỉ gồm **trắng** và **vàng**; biển xanh/đỏ được đánh dấu ngoài phạm vi thay vì gán nhầm sang một trong hai lớp.
+SmartParking là ứng dụng nhận diện ký tự biển số xe Việt Nam từ ảnh hoặc webcam.
 
 ## Chức năng chính
 
 - Nhận diện từ ảnh tải lên hoặc webcam.
 - Tìm vùng biển số, đọc và chuẩn hóa ký tự, kiểm tra định dạng biển số Việt Nam thông dụng.
-- Phân loại nền biển trắng/vàng bằng Random Forest (RF) và K-Nearest Neighbors (KNN), đồng thời hiển thị kết quả để đối chiếu.
+- Tách từng ký tự trên vùng biển số, nhận dạng bằng HOG + SVM-RBF và ghép lại theo đúng thứ tự đọc.
 - Lưu và tra cứu lịch sử lượt nhận diện, ảnh biển số đã cắt và màu dự đoán trong SQL Server.
 - Xem thống kê, xuất nhật ký CSV và kiểm tra API qua Swagger.
 
@@ -15,10 +15,9 @@ SmartParking là ứng dụng nhận diện ký tự biển số xe Việt Nam v
 | Thành phần | Công nghệ | Nhiệm vụ |
 |---|---|---|
 | Giao diện | React 19, TypeScript, Vite, Tailwind CSS | Tải ảnh, webcam, kết quả, thống kê và nhật ký |
-| Dịch vụ AI | Python, Flask, OpenCV, ONNX Runtime | Nhận ảnh, phát hiện biển số, OCR và phân loại màu |
+| Dịch vụ AI | Python, Flask, OpenCV, ONNX Runtime | Nhận ảnh, phát hiện biển số, tách và nhận dạng ký tự |
 | Phát hiện biển số | YOLOv8 ONNX (`models/vision/best.onnx`) | Đề xuất vùng biển số; bộ dò contour/heuristic là phương án dự phòng |
-| OCR | RapidOCR; EasyOCR và Tesseract là phương án dự phòng khi được cài đặt | Đọc ký tự từ vùng biển số |
-| Phân loại màu | scikit-learn, Random Forest, KNN, đặc trưng HSV | Dự đoán trắng/vàng từ ảnh biển số đã cắt |
+| Nhận dạng ký tự | HOG 324 chiều + SVM-RBF | Nhận dạng từng ảnh ký tự rồi ghép thành biển số |
 | API nghiệp vụ | ASP.NET Core 10, Dapper, Swagger | Quản lý và truy vấn lượt nhận diện |
 | Cơ sở dữ liệu | Microsoft SQL Server | Lưu bảng `PlateScans` |
 
@@ -31,8 +30,8 @@ Trình duyệt (React)
 Vite proxy ──► Python Flask AI (cổng 5000)
                  1. Kiểm tra ảnh (tối đa 8 MB), giải mã bằng OpenCV
                  2. YOLOv8 tìm biển; dùng bộ dò dự phòng nếu cần
-                 3. OCR nhiều biến thể ảnh → chuẩn hóa và kiểm tra biển số
-                 4. Cắt ảnh biển → trích 10 đặc trưng HSV → RF và KNN
+                 3. Tách từng ký tự → HOG → SVM-RBF
+                 4. Sắp xếp ký tự theo dòng/cột → ghép và kiểm tra biển số
                  5. Trả ký tự, độ tin cậy, ảnh cắt/đánh dấu, màu và so sánh
                          │
                          └─ Kết quả hợp lệ ─► .NET Web API (cổng 5049)
@@ -45,26 +44,26 @@ Vite proxy ──► Python Flask AI (cổng 5000)
 
 1. **Nhận ảnh:** React gửi ảnh tải lên hoặc khung hình webcam dưới dạng multipart đến Flask thông qua Vite proxy. Webcam gửi các khung hình để xem trước; khi cùng biển số ổn định qua ba khung hình liên tiếp, giao diện gửi lượt quét để lưu.
 2. **Kiểm tra và giải mã:** Flask yêu cầu ảnh hợp lệ, giới hạn kích thước tải lên 8 MB, sau đó giải mã thành ảnh BGR bằng OpenCV.
-3. **Phát hiện biển:** Bộ nhận diện ưu tiên YOLOv8 ONNX. Nếu mô hình không sẵn sàng hoặc không tìm thấy vùng phù hợp, hệ thống sử dụng các phương pháp contour/heuristic và phương án dự phòng trên ảnh đầu vào.
-4. **Đọc ký tự:** OCR chạy trên vùng biển và các biến thể tiền xử lý ảnh. RapidOCR được ưu tiên; EasyOCR/Tesseract chỉ dùng nếu môi trường có cài đặt. Văn bản được chuẩn hóa, hiệu chỉnh một số nhầm lẫn ký tự-số thường gặp và kiểm tra định dạng biển số Việt Nam. Kết quả OCR là dự đoán, cần kiểm tra lại nếu ảnh mờ hoặc biển bị che.
-5. **Phân loại màu:** Hệ thống cắt vùng biển, loại viền, chuẩn hóa kích thước và trích 10 đặc trưng HSV. RF là kết quả chính; KNN được chạy để đối chiếu. Màu xanh/đỏ nổi trội được báo ngoài phạm vi. Độ tin cậy mô hình là xác suất dự đoán, không phải độ chính xác của toàn bộ hệ thống.
-6. **Hiển thị và lưu:** Flask trả kết quả, ảnh gốc/ảnh cắt và báo cáo so sánh mô hình. Khi lưu lượt quét, dịch vụ AI gọi .NET API; API dùng Dapper ghi vào `PlateScans`. Giao diện tải nhật ký/thống kê từ .NET. Việc nhận diện thành công không đồng nghĩa chắc chắn lưu thành công; trường `database_saved` thể hiện riêng trạng thái lưu.
+3. **Phát hiện biển:** Bộ nhận diện ưu tiên YOLOv8 ONNX. Nếu mô hình không sẵn sàng hoặc không tìm thấy vùng phù hợp, hệ thống sử dụng các phương pháp contour/heuristic.
+4. **Tách ký tự:** Vùng biển được tách thành từng ký tự bằng YOLO ký tự nếu có model, hoặc bộ phân đoạn OpenCV dự phòng.
+5. **Nhận dạng và ghép:** Mỗi ảnh ký tự được chuẩn hóa, trích HOG 324 chiều và phân loại bằng SVM-RBF. Ký tự được sắp xếp theo dòng trên/dưới, trái/phải, áp dụng luật định dạng biển số Việt Nam rồi ghép thành chuỗi hoàn chỉnh.
+6. **Hiển thị và lưu:** Flask trả chuỗi biển số, từng ảnh ký tự, độ tin cậy và ảnh đánh dấu. Khi lưu lượt quét, dịch vụ AI gọi .NET API; API dùng Dapper ghi vào `PlateScans`.
 
-## Dữ liệu và mô hình màu
+## Dữ liệu và mô hình nhận dạng ký tự
 
-Ảnh gán nhãn có trong `data/labeled_plates/White/` và `data/labeled_plates/Yellow/`. Dataset nguồn là [Roboflow Universe — license-plate-color v4](https://universe.roboflow.com/nguyenluanai/license-plate-color), giấy phép được ghi là CC BY 4.0. Chỉ giữ nhãn `bien_trang` và `bien_vang`; ảnh xanh/không rõ bị loại. Có tổng cộng 1,502 ảnh gốc theo các split nguồn. Thông tin nguồn và ghi công nằm tại [`data/labeled_plates/README.md`](data/labeled_plates/README.md).
+Dataset huấn luyện gồm các crop ký tự được sắp theo lớp trong `data/char_dataset/`. Mỗi crop được chuẩn hóa về `32×32`, trích HOG 324 chiều và đưa vào SVM-RBF. Các ảnh tổng hợp chỉ dùng để bổ sung tập train nếu cần; không được xem là bằng chứng hiệu năng camera thực.
 
-Huấn luyện lại từ thư mục gốc:
+Huấn luyện mô hình nhận dạng ký tự từ thư mục gốc:
 
 ```powershell
-python train_plate_color.py
+python train_char_classifier.py
 ```
 
-Script huấn luyện RF và KNN, lưu model/metadata trong `models/classification/` và kết quả trong `outputs/results/`. KNN chuẩn hóa đặc trưng bằng `StandardScaler` và dùng 5 láng giềng. Dữ liệu giả lập nếu được dùng thì chỉ bổ sung cho huấn luyện, không được xem là bằng chứng hiệu năng ảnh camera thực. Khi có ảnh thật được giữ riêng, báo cáo đánh giá trên ảnh thật; nếu chỉ có dữ liệu tổng hợp, báo cáo ghi rõ điều đó.
+Script trích xuất HOG và huấn luyện SVM-RBF cho 31 lớp ký tự Việt Nam, sau đó lưu model/metadata trong `models/classification/` và kết quả trong `outputs/results/`. Dữ liệu giả lập nếu được dùng thì chỉ bổ sung cho huấn luyện, không được xem là bằng chứng hiệu năng ảnh camera thực. Khi có ảnh thật được giữ riêng, báo cáo đánh giá trên ảnh thật; nếu chỉ có dữ liệu tổng hợp, báo cáo ghi rõ điều đó.
 
-Các báo cáo gồm Accuracy, Precision/Recall/Macro-F1, ma trận nhầm lẫn, độ trễ phân loại và đánh giá lặp theo nhóm biển số. Những lần chia lặp sử dụng cùng một dataset, có thể có tập kiểm thử chồng lấp và chỉ là thống kê mô tả. Độ trễ chỉ đo bước phân loại màu trên crop; không bao gồm phát hiện biển, OCR hoặc trích xuất đặc trưng, vì vậy không phải thời gian xử lý toàn ảnh.
+Các báo cáo gồm Accuracy, Precision/Recall/Macro-F1, ma trận nhầm lẫn và độ trễ nhận dạng từng ký tự. Độ trễ chỉ đo bước phân loại ký tự, không bao gồm phát hiện biển, phân đoạn hoặc trích xuất HOG, vì vậy không phải thời gian xử lý toàn ảnh.
 
-Kết quả hiện có trong `outputs/results/algorithm_comparison.json` dựa trên tập ảnh thật giữ riêng: RF và KNN cùng Accuracy 99.66% trong lần đánh giá đơn; 10 lần group holdout cho RF Macro-F1 trung bình 99.796% (SD 0.310 điểm phần trăm), KNN 99.660% (SD 0.218 điểm phần trăm). KNN có thời gian phân loại trung bình thấp hơn trong benchmark đã lưu. Đây là kết quả trên dataset hiện tại, không bảo đảm hiệu năng với camera hoặc phiên chụp độc lập khác. Huấn luyện lại khi dịch vụ Python đang chạy thì cần khởi động lại dịch vụ để nạp model mới.
+Kết quả so sánh ký tự hiện có trong `outputs/results/char_algorithm_comparison.json` và model chính trong `models/classification/char_svm_weights.npz`. Đây là kết quả trên dataset hiện tại, không bảo đảm hiệu năng với camera hoặc phiên chụp độc lập khác. Huấn luyện lại khi dịch vụ Python đang chạy thì cần khởi động lại dịch vụ để nạp model mới.
 
 ## Yêu cầu
 
@@ -153,9 +152,8 @@ Mở địa chỉ Vite được in ra trong terminal, thường là `http://loca
 | Dịch vụ | Endpoint | Mô tả |
 |---|---|---|
 | Python | `POST /api/preview-plate` | Nhận diện thử khung hình webcam, không lưu lượt quét |
-| Python | `POST /api/scan-plate` | Nhận diện ảnh, phân loại màu và thử gửi lượt quét tới Backend |
-| Python | `POST /api/classify-plate-color` | Phân loại màu từ ảnh crop biển số |
-| Python | `GET /api/model-info` | Xem metadata mô hình màu |
+| Python | `POST /api/scan-plate` | Nhận diện từng ký tự, ghép biển số và thử gửi lượt quét tới Backend |
+| Python | `GET /api/model-info` | Xem metadata mô hình nhận dạng ký tự |
 | Python | `GET /api/scans` | Lấy lịch sử scan tạm trong bộ nhớ của dịch vụ |
 | Python | `GET /scan-image/{filename}` | Phục vụ ảnh scan đã lưu |
 | .NET | `GET /api/PlateScans?search=...` | Lấy/tìm kiếm lịch sử |
@@ -194,8 +192,7 @@ dotnet build Backend\SmartParking.slnx
 ## Giới hạn và xử lý sự cố
 
 - Kết quả phụ thuộc chất lượng ảnh, góc chụp, ánh sáng, độ phân giải và khả năng mô hình phát hiện/OCR; luôn xác nhận biển số trước khi dùng nghiệp vụ.
-- Bộ phân loại màu chỉ hỗ trợ nền trắng/vàng; nhãn ngoài phạm vi hoặc ảnh crop kém có thể không phân loại được chính xác.
-- Mô hình màu không thay thế đánh giá toàn luồng ALPR. Các metric màu không đo độ chính xác phát hiện biển/OCR.
+- Độ chính xác phụ thuộc chất lượng ảnh, khả năng tách ký tự, góc chụp và ánh sáng.
 - Frontend, Flask, Backend và SQL Server đều cần chạy để có đầy đủ trải nghiệm; nếu chỉ chạy Flask, kết quả nhận diện có thể có nhưng nhật ký database không cập nhật.
 - Nếu không lưu được, kiểm tra SQL Server đang chạy, database/bảng đã khởi tạo và connection string; Swagger giúp kiểm tra riêng kết nối Backend.
 - Nếu không có webcam hoặc trình duyệt không cấp quyền camera, vẫn có thể kiểm thử qua tải ảnh.

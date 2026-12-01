@@ -1,4 +1,4 @@
-"""Huấn luyện và so sánh HOG + SVM với Random Forest và KNN cho nhận diện ký tự biển số VN."""
+"""Huấn luyện HOG + SVM-RBF cho nhận diện từng ký tự biển số VN."""
 
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ import numpy as np
 import seaborn as sns
 import sklearn
 from PIL import Image, ImageDraw, ImageFont
-from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import (
     accuracy_score,
     confusion_matrix,
@@ -31,7 +30,6 @@ from sklearn.metrics import (
     recall_score,
 )
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
-from sklearn.neighbors import KNeighborsClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
@@ -395,7 +393,7 @@ def load_character_dataset(
 
 
 def build_candidate_models(seed: int = 42, svm_c: float = 8.0) -> dict[str, object]:
-    """Khởi tạo 3 mô hình trên đặc trưng HOG để huấn luyện và so sánh."""
+    """Khởi tạo mô hình HOG + SVM-RBF cho nhận dạng từng ký tự."""
     return {
         "SVM_RBF": Pipeline([
             ("scaler", StandardScaler()),
@@ -407,16 +405,6 @@ def build_candidate_models(seed: int = 42, svm_c: float = 8.0) -> dict[str, obje
                 probability=True,
                 random_state=seed,
             )),
-        ]),
-        "RandomForest": RandomForestClassifier(
-            n_estimators=180,
-            max_depth=28,
-            random_state=seed,
-            n_jobs=-1,
-        ),
-        "KNN": Pipeline([
-            ("scaler", StandardScaler()),
-            ("classifier", KNeighborsClassifier(n_neighbors=5, weights="distance")),
         ]),
     }
 
@@ -454,7 +442,7 @@ def evaluate_model(model, X_test: np.ndarray, y_test: np.ndarray) -> dict[str, f
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train & so sánh HOG + SVM / RF / KNN cho ký tự biển số VN")
+    parser = argparse.ArgumentParser(description="Train HOG + SVM-RBF cho ký tự biển số VN")
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATASET_DIR)
     parser.add_argument("--svm-c", type=float, default=8.0)
     parser.add_argument("--max-real-per-class", type=int, default=300)
@@ -481,7 +469,7 @@ def main() -> None:
         f"Train: {len(X_train)} | Test (100% real holdout): {len(X_test)} | Chiều HOG: {X_train.shape[1]}"
     )
 
-    print("2. Huấn luyện và so sánh SVM (RBF), Random Forest, KNN trên đặc trưng HOG...")
+    print("2. Huấn luyện HOG + SVM-RBF trên đặc trưng HOG...")
     models = build_candidate_models(seed=args.seed, svm_c=args.svm_c)
     results: dict[str, dict[str, float]] = {}
     for name, clf in models.items():

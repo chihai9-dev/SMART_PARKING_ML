@@ -5,8 +5,6 @@ from urllib.request import Request, urlopen
 
 import base64
 import json
-import cv2
-import numpy as np
 import os
 import ssl
 import sys
@@ -20,11 +18,6 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from app.openapi import OPENAPI_SPEC
-from src.models.classification import (
-    load_color_model,
-    load_knn_model,
-    predict_plate_color,
-)
 from src.vision.char_pipeline import get_custom_char_alpr
 from src.vision.plate_detect import _get_yolo_backend
 from src.vision.plate_ocr import get_recognizer, normalize_plate, recognize_plate
@@ -56,12 +49,8 @@ def add_swagger_cors_headers(response):
 SCAN_DIR = ROOT_DIR / "data" / "processed" / "scans"
 SCAN_DIR.mkdir(parents=True, exist_ok=True)
 
-COLOR_MODEL_META_PATH = ROOT_DIR / "models" / "classification" / "model_metadata.json"
-ALGORITHM_COMPARISON_PATH = ROOT_DIR / "outputs" / "results" / "algorithm_comparison.json"
 CHAR_MODEL_META_PATH = ROOT_DIR / "models" / "classification" / "char_model_metadata.json"
 CHAR_COMPARISON_PATH = ROOT_DIR / "outputs" / "results" / "char_algorithm_comparison.json"
-color_model = load_color_model()
-knn_color_model = load_knn_model()
 # Nạp trước YOLOv8 ONNX + HOG-SVM ngay khi khởi động để lượt nhận diện đầu tiên phản hồi tức thì
 _get_yolo_backend()
 _ = get_custom_char_alpr().is_available
@@ -185,25 +174,6 @@ def _save_scan_record(record: dict):
         del _scan_history[100:]
 
 
-def _classify_crop_b64(crop_b64: str | None) -> dict:
-    if not crop_b64:
-        return {}
-    try:
-        raw = base64.b64decode(crop_b64, validate=True)
-        arr = np.frombuffer(raw, dtype=np.uint8)
-        crop_bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-        if crop_bgr is None:
-            return {}
-        return predict_plate_color(
-            color_model,
-            crop_bgr,
-            comparison_model=knn_color_model,
-        )
-    except Exception as exc:
-        print("[Warning] Không thể phân loại màu biển số: {}".format(exc))
-        return {}
-
-
 def _safe_upload_name(filename: str):
     name = Path(filename).name
     safe = "".join(
@@ -233,52 +203,12 @@ def model_info():
             char_meta = json.loads(CHAR_MODEL_META_PATH.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             char_meta = None
-    if COLOR_MODEL_META_PATH.is_file():
-        try:
-            data = json.loads(COLOR_MODEL_META_PATH.read_text(encoding="utf-8"))
-            return jsonify({"status": "success", "model": data, "char_model": char_meta})
-        except (OSError, json.JSONDecodeError) as exc:
-            return jsonify({"status": "error", "message": str(exc)}), 500
+    if char_meta is not None:
+        return jsonify({"status": "success", "char_model": char_meta})
     return jsonify({
         "status": "error",
-        "message": "Chưa có metadata mô hình. Hãy chạy: python train_plate_color.py",
+        "message": "Chưa có metadata mô hình ký tự. Hãy chạy: python train_char_classifier.py",
     }), 404
-
-
-@app.route("/api/classify-plate-color", methods=["POST"])
-def classify_plate_color_only():
-    uploaded = request.files.get("image")
-    if not uploaded or not uploaded.filename:
-        return jsonify({"status": "error", "message": "Hãy gửi kèm file ảnh vùng biển số."}), 400
-    image_bytes = uploaded.read()
-    if not image_bytes:
-        return jsonify({"status": "error", "message": "File ảnh không có dữ liệu."}), 400
-    image = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
-    if image is None:
-        return jsonify({"status": "error", "message": "Không giải mã được file ảnh."}), 400
-    try:
-        return jsonify({
-            "status": "success",
-            **predict_plate_color(
-                color_model,
-                image,
-                comparison_model=knn_color_model,
-            ),
-        })
-    except Exception as exc:
-        return jsonify({"status": "error", "message": str(exc)}), 500
-
-
-def _read_algorithm_comparison():
-    if not ALGORITHM_COMPARISON_PATH.is_file():
-        return None
-    try:
-        return json.loads(
-            ALGORITHM_COMPARISON_PATH.read_text(encoding="utf-8")
-        )
-    except (OSError, json.JSONDecodeError) as exc:
-        print("[Warning] Không đọc được báo cáo so sánh mô hình: {}".format(exc))
-        return None
 
 
 def _read_char_algorithm_comparison():
@@ -316,9 +246,6 @@ def scan_plate():
 
         ocr = recognize_plate(image_bytes)
         detected_plate = normalize_plate(ocr.get("plate") or "")
-        plate_color = _classify_crop_b64(ocr.get("crop_jpeg_b64"))
-        color_label = plate_color.get("color_label") or "Chưa phân loại màu biển số"
-
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         safe_filename = _safe_upload_name(uploaded.filename)
         image_path = SCAN_DIR / "{}_{}".format(stamp, safe_filename)
@@ -340,7 +267,6 @@ def scan_plate():
             "source_filename": uploaded.filename,
             "image_path": str(image_path),
             "crop_path": crop_path,
-            "plate_color": plate_color,
             "extra": {
                 "bbox": ocr.get("bbox"),
                 "line_count": ocr.get("line_count", 0),
@@ -368,22 +294,9 @@ def scan_plate():
                             if crop_path
                             else None
                         ),
-                        "plateColorCode": (
-                            plate_color.get("color_code")
-                            if plate_color.get("color_code") != "Unknown"
-                            else None
+                        "note": "Nhận dạng từng ký tự: {}".format(
+                            ocr.get("engine") or "HOG + SVM-RBF"
                         ),
-                        "plateColorLabel": (
-                            plate_color.get("color_label")
-                            if plate_color.get("color_code") != "Unknown"
-                            else None
-                        ),
-                        "plateColorConfidence": (
-                            plate_color.get("confidence")
-                            if plate_color.get("color_code") != "Unknown"
-                            else None
-                        ),
-                        "note": "{} | {}".format(ocr.get("engine") or "Plate OCR", color_label),
                     },
                 )
                 database_saved = True
@@ -403,8 +316,6 @@ def scan_plate():
                 "confidence": ocr.get("confidence"),
                 "engine": ocr.get("engine"),
                 "message": ocr.get("message"),
-                "plate_color": plate_color,
-                "algorithm_comparison": _read_algorithm_comparison(),
                 "char_algorithm_comparison": _read_char_algorithm_comparison(),
                 "line_count": ocr.get("line_count", 0),
                 "characters": ocr.get("characters", []),
@@ -479,8 +390,6 @@ def preview_plate():
 
         ocr = recognize_plate(image_bytes)
         plate = normalize_plate(ocr.get("plate") or "")
-        plate_color = _classify_crop_b64(ocr.get("crop_jpeg_b64"))
-
         return jsonify(
             {
                 "status": "success",
@@ -489,7 +398,6 @@ def preview_plate():
                 "confidence": ocr.get("confidence", 0),
                 "engine": ocr.get("engine", "none"),
                 "message": ocr.get("message", ""),
-                "plate_color": plate_color,
                 "line_count": ocr.get("line_count", 0),
                 "characters": ocr.get("characters", []),
                 "char_annotated_jpeg_b64": ocr.get("char_annotated_jpeg_b64"),
@@ -520,7 +428,7 @@ def list_scans():
 
 if __name__ == "__main__":
     print("==================================================")
-    print(" ALPR System - Nhận diện biển số & phân loại màu")
+    print(" ALPR System - Nhận diện biển số theo từng ký tự")
     print(" YOLOv8 + Tách ký tự 1-2 dòng + HOG-SVM + .NET API")
     print("==================================================")
     print("Backend: {}".format(SMARTPARKING_API_URL))

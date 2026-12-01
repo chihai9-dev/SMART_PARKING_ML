@@ -3,18 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import hashlib
 import json
 import time
 from pathlib import Path
 from typing import Any
 
-import cv2
-import numpy as np
 import pandas as pd
-from src.evaluation.metrics import evaluate_classification
-from src.models.classification import load_color_model, predict_plate_color
 from src.vision.plate_ocr import normalize_plate, recognize_plate
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -86,14 +81,6 @@ def _read_manifest(path: Path) -> pd.DataFrame:
     return manifest
 
 
-def _decode_crop(encoded: str | None) -> np.ndarray | None:
-    if not encoded:
-        return None
-    raw = base64.b64decode(encoded, validate=True)
-    image = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
-    return image
-
-
 def _sha256_file(path: Path) -> str | None:
     if not path.is_file():
         return None
@@ -105,11 +92,10 @@ def _sha256_file(path: Path) -> str | None:
 
 
 def run_benchmark(manifest_path: Path, output_dir: Path) -> dict[str, Any]:
-    """Run OCR, color classification and optional detector-IoU evaluation."""
+    """Run character-based plate recognition and optional detector-IoU evaluation."""
     manifest_path = manifest_path.resolve()
     manifest = _read_manifest(manifest_path)
     output_dir.mkdir(parents=True, exist_ok=True)
-    color_model = load_color_model()
     rows: list[dict[str, Any]] = []
 
     for index, row in manifest.iterrows():
@@ -122,10 +108,6 @@ def run_benchmark(manifest_path: Path, output_dir: Path) -> dict[str, Any]:
         started = time.perf_counter()
         prediction = recognize_plate(str(image_path))
         predicted_plate = normalize_plate(prediction.get("plate") or "")
-        color_prediction = None
-        crop = _decode_crop(prediction.get("crop_jpeg_b64"))
-        if color_model is not None and crop is not None and str(row.get("color_true", "")).strip():
-            color_prediction = predict_plate_color(color_model, crop)
         elapsed_ms = (time.perf_counter() - started) * 1000
 
         expected_plate = normalize_plate(str(row["plate_true"]))
@@ -139,9 +121,6 @@ def run_benchmark(manifest_path: Path, output_dir: Path) -> dict[str, Any]:
             "plate_pred": predicted_plate,
             "plate_exact_match": expected_plate == predicted_plate,
             "character_error_rate": character_error_rate(expected_plate, predicted_plate),
-            "color_true": str(row.get("color_true", "")).strip(),
-            "color_pred": (color_prediction or {}).get("color_code", "Unknown"),
-            "color_confidence": (color_prediction or {}).get("confidence"),
             "bbox_iou": (
                 intersection_over_union(expected_box, predicted_box)
                 if expected_box is not None
@@ -152,12 +131,6 @@ def run_benchmark(manifest_path: Path, output_dir: Path) -> dict[str, Any]:
 
     results = pd.DataFrame(rows)
     results.to_csv(output_dir / "per_image_results.csv", index=False)
-    color_rows = results[results["color_true"].ne("")]
-    color_metrics = None
-    if not color_rows.empty:
-        metrics = evaluate_classification(color_rows["color_true"], color_rows["color_pred"])
-        color_metrics = {key: value for key, value in metrics.items() if key not in {"report", "labels"}}
-
     iou_values = results["bbox_iou"].dropna()
     groups = manifest["group_id"].astype(str).str.strip() if "group_id" in manifest else pd.Series(dtype=str)
     summary = {
@@ -171,7 +144,6 @@ def run_benchmark(manifest_path: Path, output_dir: Path) -> dict[str, Any]:
             if not iou_values.empty
             else None
         ),
-        "plate_color_metrics": color_metrics,
         "mean_inference_time_ms": round(float(results["inference_time_ms"].mean()), 2),
         "ocr_engine_counts": {
             str(engine): int(count)
@@ -179,7 +151,6 @@ def run_benchmark(manifest_path: Path, output_dir: Path) -> dict[str, Any]:
         },
         "model_artifacts": {
             "plate_detector_onnx_sha256": _sha256_file(ROOT / "models" / "vision" / "best.onnx"),
-            "plate_color_sha256": _sha256_file(ROOT / "models" / "classification" / "best_classification_model.pkl"),
         },
         "manifest": manifest_path.name,
     }

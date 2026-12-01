@@ -6,15 +6,14 @@ OPENAPI_SPEC = {
         "title": "SmartParking Python AI Service",
         "version": "1.0.0",
         "description": (
-            "API nhận diện biển số, phân loại màu nền và phục vụ ảnh scan. "
+            "API nhận diện biển số theo từng ký tự và phục vụ ảnh scan. "
             "Tải ảnh bằng multipart/form-data với trường `image`."
         ),
     },
     "servers": [{"url": "http://localhost:5000"}],
     "tags": [
         {"name": "Nhận diện", "description": "Nhận diện biển số từ ảnh"},
-        {"name": "Phân loại màu", "description": "Phân loại màu nền biển số"},
-        {"name": "Mô hình", "description": "Thông tin mô hình màu"},
+        {"name": "Mô hình", "description": "Thông tin mô hình nhận dạng ký tự"},
         {"name": "Lịch sử", "description": "Lịch sử scan tạm và ảnh kết quả"},
     ],
     "paths": {
@@ -26,7 +25,7 @@ OPENAPI_SPEC = {
                 "requestBody": {"$ref": "#/components/requestBodies/ImageUpload"},
                 "responses": {
                     "200": {
-                        "description": "Kết quả OCR và phân loại màu",
+                        "description": "Kết quả tách, nhận dạng và ghép ký tự",
                         "content": {
                             "application/json": {
                                 "schema": {"$ref": "#/components/schemas/PlatePreview"}
@@ -71,30 +70,10 @@ OPENAPI_SPEC = {
                 },
             }
         },
-        "/api/classify-plate-color": {
-            "post": {
-                "tags": ["Phân loại màu"],
-                "summary": "Phân loại màu từ ảnh crop biển số",
-                "operationId": "classifyPlateColor",
-                "requestBody": {"$ref": "#/components/requestBodies/ImageUpload"},
-                "responses": {
-                    "200": {
-                        "description": "Dự đoán màu từ Random Forest và KNN",
-                        "content": {
-                            "application/json": {
-                                "schema": {"$ref": "#/components/schemas/PlateColor"}
-                            }
-                        },
-                    },
-                    "400": {"$ref": "#/components/responses/BadRequest"},
-                    "500": {"$ref": "#/components/responses/ServerError"},
-                },
-            }
-        },
         "/api/model-info": {
             "get": {
                 "tags": ["Mô hình"],
-                "summary": "Lấy metadata và báo cáo mô hình màu",
+                "summary": "Lấy metadata mô hình nhận dạng ký tự",
                 "operationId": "getModelInfo",
                 "responses": {
                     "200": {
@@ -189,25 +168,6 @@ OPENAPI_SPEC = {
                     "message": {"type": "string"},
                 },
             },
-            "PlateColor": {
-                "allOf": [
-                    {"$ref": "#/components/schemas/ApiError"},
-                    {
-                        "type": "object",
-                        "properties": {
-                            "color_code": {"type": "string", "enum": ["White", "Yellow", "Unknown"]},
-                            "color_label": {"type": "string"},
-                            "confidence": {"type": "number", "format": "float"},
-                            "probabilities": {
-                                "type": "object",
-                                "additionalProperties": {"type": "number"},
-                            },
-                            "algorithm": {"type": "string"},
-                            "comparison": {"$ref": "#/components/schemas/PlateColor"},
-                        },
-                    },
-                ]
-            },
             "SegmentedCharacter": {
                 "type": "object",
                 "properties": {
@@ -239,7 +199,6 @@ OPENAPI_SPEC = {
                         "items": {"$ref": "#/components/schemas/SegmentedCharacter"},
                     },
                     "char_annotated_jpeg_b64": {"type": "string", "format": "byte", "nullable": True},
-                    "plate_color": {"$ref": "#/components/schemas/PlateColor"},
                     "bbox": {"type": "array", "items": {"type": "number"}},
                     "crop_jpeg_b64": {"type": "string", "format": "byte"},
                     "annotated_jpeg_b64": {"type": "string", "format": "byte"},
@@ -255,7 +214,6 @@ OPENAPI_SPEC = {
                             "database_message": {"type": "string", "nullable": True},
                             "image_path": {"type": "string"},
                             "crop_path": {"type": "string"},
-                            "algorithm_comparison": {"type": "object", "nullable": True},
                             "char_algorithm_comparison": {"type": "object", "nullable": True},
                         },
                     },
