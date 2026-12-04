@@ -36,3 +36,5 @@ __pycache__/
 
 char_detect.onnx
 char_svm_model.joblib
+
+data/processed/char/*.npz
