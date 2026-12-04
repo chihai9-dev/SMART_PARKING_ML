@@ -325,6 +325,7 @@ class PlateRecognizer:
             "region_score": region["score"],
             "line_count": res.get("line_count", 0),
             "characters": res.get("characters", []),
+            "model_predictions": res.get("model_predictions", []),
         }
         if res.get("char_annotated_jpeg_b64"):
             out["char_annotated_jpeg_b64"] = res["char_annotated_jpeg_b64"]

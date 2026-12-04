@@ -51,6 +51,32 @@ export type CharAlgorithmComparisonReport = {
   algorithms?: Record<string, CharAlgorithmMetrics>
 }
 
+export type ModelCharPrediction = {
+  position: number
+  order?: number
+  row?: number
+  char: string
+  confidence: number
+  raw_char?: string
+  raw_confidence?: number
+  constrained?: boolean
+}
+
+export type ParallelModelPrediction = {
+  key: string
+  label: string
+  is_winner?: boolean
+  plate: string
+  valid?: boolean
+  confidence: number
+  live_ms_per_char?: number
+  total_ms?: number
+  accuracy?: number | null
+  f1_macro?: number | null
+  ms_per_char?: number | null
+  characters: ModelCharPrediction[]
+}
+
 export type PlatePreview = {
   status?: string
   plate?: string
@@ -60,6 +86,8 @@ export type PlatePreview = {
   message?: string
   line_count?: number
   characters?: SegmentedCharacter[]
+  model_predictions?: ParallelModelPrediction[]
+  char_algorithm_comparison?: CharAlgorithmComparisonReport | null
   char_annotated_jpeg_b64?: string
   crop_jpeg_b64?: string
   annotated_jpeg_b64?: string
@@ -76,6 +104,7 @@ export type ScanResult = {
   message?: string
   line_count?: number
   characters?: SegmentedCharacter[]
+  model_predictions?: ParallelModelPrediction[]
   char_annotated_jpeg_b64?: string
   bbox?: number[]
   crop_jpeg_b64?: string

@@ -211,13 +211,20 @@ def model_info():
     }), 404
 
 
+_CHAR_COMPARISON_CACHE = None
+
+
 def _read_char_algorithm_comparison():
+    global _CHAR_COMPARISON_CACHE
+    if _CHAR_COMPARISON_CACHE is not None:
+        return _CHAR_COMPARISON_CACHE
     if not CHAR_COMPARISON_PATH.is_file():
         return None
     try:
-        return json.loads(
+        _CHAR_COMPARISON_CACHE = json.loads(
             CHAR_COMPARISON_PATH.read_text(encoding="utf-8")
         )
+        return _CHAR_COMPARISON_CACHE
     except (OSError, json.JSONDecodeError) as exc:
         print("[Warning] Không đọc được báo cáo so sánh mô hình ký tự: {}".format(exc))
         return None
@@ -319,6 +326,7 @@ def scan_plate():
                 "char_algorithm_comparison": _read_char_algorithm_comparison(),
                 "line_count": ocr.get("line_count", 0),
                 "characters": ocr.get("characters", []),
+                "model_predictions": ocr.get("model_predictions", []),
                 "char_annotated_jpeg_b64": ocr.get("char_annotated_jpeg_b64"),
                 "raw_candidates": ocr.get("raw_candidates", []),
                 "bbox": ocr.get("bbox"),
@@ -400,6 +408,8 @@ def preview_plate():
                 "message": ocr.get("message", ""),
                 "line_count": ocr.get("line_count", 0),
                 "characters": ocr.get("characters", []),
+                "model_predictions": ocr.get("model_predictions", []),
+                "char_algorithm_comparison": _read_char_algorithm_comparison(),
                 "char_annotated_jpeg_b64": ocr.get("char_annotated_jpeg_b64"),
                 "bbox": ocr.get("bbox"),
                 "annotated_jpeg_b64": ocr.get("annotated_jpeg_b64"),
