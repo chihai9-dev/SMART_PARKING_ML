@@ -61,6 +61,20 @@ class TestBackendConfidence(unittest.TestCase):
         self.assertGreater(body["confidence"], 0.75)
         self.assertTrue(body.get("char_annotated_jpeg_b64"))
         self.assertTrue(all(c.get("crop_jpeg_b64") for c in body["characters"]))
+        model_preds = body.get("model_predictions") or []
+        self.assertEqual(
+            [m["key"] for m in model_preds],
+            ["SVM_RBF", "LogisticRegression", "LDA", "DecisionTree"],
+        )
+        self.assertEqual(model_preds[0]["plate"], "51A12345")
+        self.assertTrue(model_preds[0]["is_winner"])
+        for item in model_preds:
+            self.assertEqual(len(item["characters"]), 8)
+            self.assertIsNotNone(item["accuracy"])
+            self.assertIsNotNone(item["f1_macro"])
+            self.assertIsNotNone(item["ms_per_char"])
+            self.assertGreaterEqual(item["live_ms_per_char"], 0.0)
+        self.assertIsNotNone(body.get("char_algorithm_comparison"))
 
 
 class TestPythonOpenApi(unittest.TestCase):

@@ -184,6 +184,39 @@ OPENAPI_SPEC = {
                     "crop_jpeg_b64": {"type": "string", "format": "byte"},
                 },
             },
+            "ModelCharPrediction": {
+                "type": "object",
+                "properties": {
+                    "position": {"type": "integer"},
+                    "order": {"type": "integer"},
+                    "row": {"type": "integer"},
+                    "char": {"type": "string"},
+                    "confidence": {"type": "number", "format": "float"},
+                    "raw_char": {"type": "string"},
+                    "raw_confidence": {"type": "number", "format": "float"},
+                    "constrained": {"type": "boolean"},
+                },
+            },
+            "ParallelModelPrediction": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string"},
+                    "label": {"type": "string"},
+                    "is_winner": {"type": "boolean"},
+                    "plate": {"type": "string"},
+                    "valid": {"type": "boolean"},
+                    "confidence": {"type": "number", "format": "float"},
+                    "live_ms_per_char": {"type": "number", "format": "float"},
+                    "total_ms": {"type": "number", "format": "float"},
+                    "accuracy": {"type": "number", "format": "float", "nullable": True},
+                    "f1_macro": {"type": "number", "format": "float", "nullable": True},
+                    "ms_per_char": {"type": "number", "format": "float", "nullable": True},
+                    "characters": {
+                        "type": "array",
+                        "items": {"$ref": "#/components/schemas/ModelCharPrediction"},
+                    },
+                },
+            },
             "PlatePreview": {
                 "type": "object",
                 "properties": {
@@ -198,6 +231,11 @@ OPENAPI_SPEC = {
                         "type": "array",
                         "items": {"$ref": "#/components/schemas/SegmentedCharacter"},
                     },
+                    "model_predictions": {
+                        "type": "array",
+                        "items": {"$ref": "#/components/schemas/ParallelModelPrediction"},
+                    },
+                    "char_algorithm_comparison": {"type": "object", "nullable": True},
                     "char_annotated_jpeg_b64": {"type": "string", "format": "byte", "nullable": True},
                     "bbox": {"type": "array", "items": {"type": "number"}},
                     "crop_jpeg_b64": {"type": "string", "format": "byte"},

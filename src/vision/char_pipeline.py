@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import json
 import re
+import time
+import warnings
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -22,6 +26,18 @@ ROOT = Path(__file__).resolve().parents[2]
 CHAR_YOLO_ONNX_PATH = ROOT / "models" / "vision" / "char_detect.onnx"
 CHAR_SVM_MODEL_PATH = ROOT / "models" / "classification" / "char_svm_model.joblib"
 CHAR_SVM_NPZ_PATH = ROOT / "models" / "classification" / "char_svm_weights.npz"
+CHAR_LOGISTIC_MODEL_PATH = ROOT / "models" / "classification" / "char_logistic_regression_model.joblib"
+CHAR_LDA_MODEL_PATH = ROOT / "models" / "classification" / "char_lda_model.joblib"
+CHAR_DECISION_TREE_MODEL_PATH = ROOT / "models" / "classification" / "char_decision_tree_model.joblib"
+CHAR_COMPARISON_JSON_PATH = ROOT / "outputs" / "results" / "char_algorithm_comparison.json"
+
+PARALLEL_CHAR_MODELS_SPEC: tuple[tuple[str, str, Path], ...] = (
+    ("SVM_RBF", "HOG + SVM (RBF)", CHAR_SVM_MODEL_PATH),
+    ("LogisticRegression", "HOG + Logistic Regression", CHAR_LOGISTIC_MODEL_PATH),
+    ("LDA", "HOG + LDA", CHAR_LDA_MODEL_PATH),
+    ("DecisionTree", "HOG + Decision Tree", CHAR_DECISION_TREE_MODEL_PATH),
+)
+_VN_PLATE_VALID_RE = re.compile(r"^\d{2}[A-Z]{1,3}\d?\d{4,6}$")
 
 VN_DIGITS = set("0123456789")
 VN_LETTERS = set("ABCDEFGHKLMNPRSTUVXYZ")
@@ -886,6 +902,9 @@ class CustomCharALPR:
         self._yolo_cv2_net = None
         self._yolo_input_name = "images"
         self._svm_model = None
+        self._peer_models: dict[str, Any] = {}
+        self._benchmark_report: dict[str, Any] = {}
+        self._executor = ThreadPoolExecutor(max_workers=4)
         self._loaded = False
 
     def _ensure_loaded(self) -> bool:
@@ -908,7 +927,9 @@ class CustomCharALPR:
 
         if self._svm_model is None and self.svm_model_path.exists():
             try:
-                self._svm_model = joblib.load(self.svm_model_path)
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    self._svm_model = joblib.load(self.svm_model_path)
             except Exception:
                 self._svm_model = None
 
@@ -920,6 +941,25 @@ class CustomCharALPR:
 
         if self._svm_model is None:
             return False
+
+        # Nạp thêm 3 mô hình đối sánh (Logistic Regression, LDA, Decision Tree) để chạy song song
+        for key, _label, model_path in PARALLEL_CHAR_MODELS_SPEC:
+            if key == "SVM_RBF" or not model_path.is_file():
+                continue
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    self._peer_models[key] = joblib.load(model_path)
+            except Exception:
+                continue
+
+        if CHAR_COMPARISON_JSON_PATH.is_file():
+            try:
+                self._benchmark_report = json.loads(
+                    CHAR_COMPARISON_JSON_PATH.read_text(encoding="utf-8")
+                )
+            except Exception:
+                self._benchmark_report = {}
 
         # Mô hình YOLO tách ký tự là tùy chọn nâng cao; nếu chưa có sẽ dùng bộ tách đa tầng OpenCV
         if self.yolo_onnx_path.exists():
@@ -1160,13 +1200,18 @@ class CustomCharALPR:
         blur = cv2.GaussianBlur(crop, (0, 0), 1.0)
         return cv2.addWeighted(crop, 1.65, blur, -0.65, 0)
 
-    def _predict_proba_tta(self, detections: Sequence[CharDetection]) -> np.ndarray:
+    def _predict_proba_tta(
+        self,
+        detections: Sequence[CharDetection],
+        orig_feats: Optional[np.ndarray] = None,
+    ) -> np.ndarray:
         """Kết hợp xác suất SVM từ ảnh gốc và ảnh nét chữ đã tách nền."""
         n = len(detections)
-        orig_feats = np.vstack([
-            extract_char_hog_features(det.crop, size=CHAR_IMAGE_SIZE)
-            for det in detections
-        ])
+        if orig_feats is None:
+            orig_feats = np.vstack([
+                extract_char_hog_features(det.crop, size=CHAR_IMAGE_SIZE)
+                for det in detections
+            ])
         if cv2 is None:
             return self._svm_model.predict_proba(orig_feats)
 
@@ -1223,53 +1268,181 @@ class CustomCharALPR:
             combined[ids] = (combined[ids] + 2 * p_orig[ids] + 2 * sharp[agrees]) / 5
         return combined
 
+    def _evaluate_peer_model(
+        self,
+        key: str,
+        label: str,
+        estimator: Any,
+        orig_feats: np.ndarray,
+        rows: Sequence[int],
+        line_count: int,
+    ) -> dict[str, Any]:
+        """Suy luận một mô hình phân loại ký tự đối sánh trên cùng ma trận đặc trưng HOG 324 chiều."""
+        t0 = time.perf_counter()
+        if hasattr(estimator, "predict_proba"):
+            probs_m = estimator.predict_proba(orig_feats)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            classes_m = list(estimator.classes_)
+            plate_m, conf_m, details_m = decode_plate_with_constraints(
+                probs_m,
+                classes_m,
+                rows=rows,
+                line_count=line_count,
+            )
+        else:
+            preds_m = estimator.predict(orig_feats)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            plate_m = "".join(str(p).upper() for p in preds_m)
+            conf_m = 0.0
+            details_m = [
+                {
+                    "position": i,
+                    "order": i + 1,
+                    "row": int(rows[i]),
+                    "char": str(p).upper(),
+                    "confidence": 0.0,
+                    "raw_char": str(p).upper(),
+                    "raw_confidence": 0.0,
+                    "constrained": False,
+                }
+                for i, p in enumerate(preds_m)
+            ]
+
+        n_chars = max(len(rows), 1)
+        bench_algos = (self._benchmark_report or {}).get("algorithms") or {}
+        bench = bench_algos.get(key) or {}
+        winner_key = (self._benchmark_report or {}).get("winner") or "SVM_RBF"
+        return {
+            "key": key,
+            "label": label,
+            "is_winner": key == winner_key,
+            "plate": plate_m,
+            "valid": bool(_VN_PLATE_VALID_RE.match(plate_m)),
+            "confidence": round(float(conf_m), 4),
+            "live_ms_per_char": round(float(elapsed_ms / n_chars), 4),
+            "total_ms": round(float(elapsed_ms), 4),
+            "accuracy": bench.get("accuracy"),
+            "f1_macro": bench.get("f1_macro"),
+            "ms_per_char": bench.get("ms_per_char"),
+            "characters": details_m,
+        }
+
+    def _build_parallel_model_predictions(
+        self,
+        orig_feats: np.ndarray,
+        rows: Sequence[int],
+        line_count: int,
+        svm_plate: str,
+        svm_conf: float,
+        svm_details: Sequence[dict[str, Any]],
+        svm_elapsed_ms: float,
+    ) -> list[dict[str, Any]]:
+        """Chạy song song các mô hình phân loại ký tự và tổng hợp bảng so sánh 4 thuật toán."""
+        n_chars = max(len(rows), 1)
+        bench_algos = (self._benchmark_report or {}).get("algorithms") or {}
+        svm_bench = bench_algos.get("SVM_RBF") or {}
+        winner_key = (self._benchmark_report or {}).get("winner") or "SVM_RBF"
+
+        svm_chars = [
+            {
+                "position": int(d["position"]),
+                "order": int(d.get("order", int(d["position"]) + 1)),
+                "row": int(d.get("row", rows[idx] if idx < len(rows) else 1)),
+                "char": str(d["char"]),
+                "confidence": float(d["confidence"]),
+                "raw_char": str(d.get("raw_char", d["char"])),
+                "raw_confidence": float(d.get("raw_confidence", d["confidence"])),
+                "constrained": bool(d.get("constrained", False)),
+            }
+            for idx, d in enumerate(svm_details)
+        ]
+
+        svm_entry: dict[str, Any] = {
+            "key": "SVM_RBF",
+            "label": "HOG + SVM (RBF)",
+            "is_winner": winner_key == "SVM_RBF",
+            "plate": svm_plate,
+            "valid": bool(_VN_PLATE_VALID_RE.match(svm_plate)),
+            "confidence": round(float(svm_conf), 4),
+            "live_ms_per_char": round(float(svm_elapsed_ms / n_chars), 4),
+            "total_ms": round(float(svm_elapsed_ms), 4),
+            "accuracy": svm_bench.get("accuracy"),
+            "f1_macro": svm_bench.get("f1_macro"),
+            "ms_per_char": svm_bench.get("ms_per_char"),
+            "characters": svm_chars,
+        }
+
+        peer_tasks = [
+            (key, label, self._peer_models[key])
+            for key, label, _path in PARALLEL_CHAR_MODELS_SPEC
+            if key != "SVM_RBF" and key in self._peer_models
+        ]
+        if not peer_tasks:
+            return [svm_entry]
+
+        futures = [
+            self._executor.submit(
+                self._evaluate_peer_model,
+                key,
+                label,
+                estimator,
+                orig_feats,
+                rows,
+                line_count,
+            )
+            for key, label, estimator in peer_tasks
+        ]
+        peer_results = [fut.result() for fut in futures]
+        return [svm_entry, *peer_results]
+
     def recognize_plate_crop(
         self,
         plate_bgr: np.ndarray,
         include_char_crops_b64: bool = False,
     ) -> dict[str, Any]:
-        """Nhận diện đầy đủ từ ảnh crop biển số → tách từng ảnh ký tự → sắp xếp 1–2 dòng → HOG + SVM."""
+        """Nhận diện đầy đủ từ ảnh crop biển số → tách từng ảnh ký tự → sắp xếp 1–2 dòng → chạy song song 4 mô hình."""
         if not self._ensure_loaded():
             return {
                 "plate": "",
                 "confidence": 0.0,
                 "line_count": 0,
                 "characters": [],
+                "model_predictions": [],
                 "engine": "custom_unavailable",
             }
 
-        def read(view):
-            return self._read_plate_view(view, include_char_crops_b64)
-
-        result = read(plate_bgr)
         if cv2 is None or plate_bgr is None or not plate_bgr.size:
-            return result
+            return self._read_plate_view(plate_bgr, include_char_crops_b64, run_all_models=True)
         height, width = plate_bgr.shape[:2]
         if not 0.96 <= width / height <= 1.04 or width < 32:
-            return result
+            return self._read_plate_view(plate_bgr, include_char_crops_b64, run_all_models=True)
+
+        def read_fast(view):
+            return self._read_plate_view(view, include_char_crops_b64, run_all_models=False)
 
         # Square exports can stretch both one-row and two-row plates vertically.
-        candidates = [result]
+        candidates = [(plate_bgr, read_fast(plate_bgr))]
         for aspect in (1.4, 4.4, 2.0, 3.2, 5.6):
             restored = cv2.resize(plate_bgr, (width, round(width / aspect)), interpolation=cv2.INTER_AREA)
-            candidates.append(read(restored))
+            candidates.append((restored, read_fast(restored)))
         if width > 192:
             for aspect in (1.4, 2.0, 4.4):
                 compact = cv2.resize(plate_bgr, (192, round(192 / aspect)), interpolation=cv2.INTER_AREA)
-                candidates.append(read(compact))
+                candidates.append((compact, read_fast(compact)))
         if width >= 240:
             gray = cv2.cvtColor(plate_bgr, cv2.COLOR_BGR2GRAY)
             contrast = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4))
             for aspect in (1.4, 2.0, 4.4):
                 compact_gray = cv2.resize(gray, (240, round(240 / aspect)), interpolation=cv2.INTER_AREA)
                 enhanced = cv2.cvtColor(contrast.apply(compact_gray), cv2.COLOR_GRAY2BGR)
-                candidates.append(read(enhanced))
+                candidates.append((enhanced, read_fast(enhanced)))
 
-        def score(candidate):
+        def score(item):
+            candidate = item[1]
             plate = candidate["plate"]
             length = len(plate)
             agreement = 0.0
-            for other in candidates:
+            for _v, other in candidates:
                 other_plate = other["plate"]
                 if length and len(other_plate) == length:
                     matches = sum(a == b for a, b in zip(plate, other_plate))
@@ -1278,9 +1451,15 @@ class CustomCharALPR:
             format_bonus = 0.3 if re.fullmatch(r"[0-9]{2}[A-Z][A-Z0-9]?[0-9]{4,5}", plate) else 0.0
             return candidate["confidence"] + agreement / len(candidates) + format_bonus - length_penalty
 
-        return max(candidates, key=score)
+        best_view, _ = max(candidates, key=score)
+        return self._read_plate_view(best_view, include_char_crops_b64, run_all_models=True)
 
-    def _read_plate_view(self, plate_bgr: np.ndarray, include_char_crops_b64: bool) -> dict[str, Any]:
+    def _read_plate_view(
+        self,
+        plate_bgr: np.ndarray,
+        include_char_crops_b64: bool,
+        run_all_models: bool = True,
+    ) -> dict[str, Any]:
         working_plate = plate_bgr
         # Phóng to ảnh biển số chụp xa (độ phân giải thấp) trước khi xoay thẳng và cắt ký tự:
         # khi mỗi ký tự chỉ rộng 5-7px, làm tròn tọa độ box (±1-2px) và warpAffine dễ làm dính
@@ -1309,6 +1488,7 @@ class CustomCharALPR:
                 "confidence": 0.0,
                 "line_count": 0,
                 "characters": [],
+                "model_predictions": [],
                 "engine": seg_engine,
             }
 
@@ -1335,9 +1515,15 @@ class CustomCharALPR:
         ordered, line_count = sort_characters_vn_plate(detections)
         ordered, line_count = _prune_row_outliers(ordered, line_count)
         rows = [det.row for det in ordered]
+        orig_feats = np.vstack([
+            extract_char_hog_features(det.crop, size=CHAR_IMAGE_SIZE)
+            for det in ordered
+        ])
 
         if hasattr(self._svm_model, "predict_proba"):
-            probs = self._predict_proba_tta(ordered)
+            t0_svm = time.perf_counter()
+            probs = self._predict_proba_tta(ordered, orig_feats=orig_feats)
+            svm_elapsed_ms = (time.perf_counter() - t0_svm) * 1000.0
             ordered_clean, line_count_clean, dropped = self._drop_edge_noise_boxes(
                 ordered,
                 probs,
@@ -1347,8 +1533,14 @@ class CustomCharALPR:
             if dropped:
                 ordered = ordered_clean
                 line_count = line_count_clean
-                probs = self._predict_proba_tta(ordered)
                 rows = [det.row for det in ordered]
+                orig_feats = np.vstack([
+                    extract_char_hog_features(det.crop, size=CHAR_IMAGE_SIZE)
+                    for det in ordered
+                ])
+                t0_svm = time.perf_counter()
+                probs = self._predict_proba_tta(ordered, orig_feats=orig_feats)
+                svm_elapsed_ms = (time.perf_counter() - t0_svm) * 1000.0
 
             classes = list(self._svm_model.classes_)
             plate, mean_conf, details = decode_plate_with_constraints(
@@ -1389,11 +1581,9 @@ class CustomCharALPR:
                     plate = "".join(d["char"] for d in details)
                     mean_conf = round(float(np.mean([d["confidence"] for d in details])), 4)
         else:
-            features = np.vstack([
-                extract_char_hog_features(det.crop, size=CHAR_IMAGE_SIZE)
-                for det in ordered
-            ])
-            preds = self._svm_model.predict(features)
+            t0_svm = time.perf_counter()
+            preds = self._svm_model.predict(orig_feats)
+            svm_elapsed_ms = (time.perf_counter() - t0_svm) * 1000.0
             plate = "".join(str(p).upper() for p in preds)
             mean_conf = float(np.mean([d.det_conf for d in ordered]))
             details = [
@@ -1410,6 +1600,18 @@ class CustomCharALPR:
                 for i, p in enumerate(preds)
             ]
 
+        model_predictions: list[dict[str, Any]] = []
+        if run_all_models:
+            model_predictions = self._build_parallel_model_predictions(
+                orig_feats=orig_feats,
+                rows=rows,
+                line_count=line_count,
+                svm_plate=plate,
+                svm_conf=mean_conf,
+                svm_details=details,
+                svm_elapsed_ms=svm_elapsed_ms,
+            )
+
         for det, item in zip(ordered, details):
             item["bbox"] = det.bbox
             item["row"] = int(det.row)
@@ -1423,6 +1625,7 @@ class CustomCharALPR:
             "confidence": mean_conf,
             "line_count": line_count,
             "characters": details,
+            "model_predictions": model_predictions,
             "engine": seg_engine,
         }
         if include_char_crops_b64 and details:

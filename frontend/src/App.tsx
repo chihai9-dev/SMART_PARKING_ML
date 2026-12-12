@@ -8,6 +8,7 @@ import {
 } from './api'
 import type {
   CharAlgorithmComparisonReport,
+  ParallelModelPrediction,
   PlatePreview,
   PlateScanDto,
   PlateScanStats,
@@ -28,11 +29,11 @@ const menuItems: { id: MenuId; icon: string; label: string }[] = [
 const pageDetails: Record<MenuId, { title: string; description: string }> = {
   camera: {
     title: 'Quét camera trực tiếp',
-    description: 'YOLOv8 phát hiện & cắt vùng biển số, tách từng ảnh ký tự, sắp xếp 1–2 dòng từ trên xuống và đọc bằng HOG + SVM theo thời gian thực.',
+    description: 'YOLOv8 cắt vùng biển số, tách từng ảnh ký tự 1–2 dòng và chạy song song 4 mô hình HOG (SVM-RBF, Logistic Regression, LDA, Decision Tree) theo thời gian thực.',
   },
   upload: {
     title: 'Tải ảnh và nhận diện',
-    description: 'Tải ảnh lên để YOLOv8 cắt biển số, tách rời từng ảnh ký tự, sắp xếp chuẩn 1–2 dòng từ trên xuống dưới và nhận dạng bằng HOG + SVM.',
+    description: 'Tải ảnh lên để YOLOv8 cắt biển số, tách từng ảnh ký tự 1–2 dòng và chạy song song 4 thuật toán Học máy để đối sánh trực tiếp.',
   },
   history: {
     title: 'Nhật ký nhận diện',
@@ -53,6 +54,7 @@ function CharacterSegmentationSection({
   lineCount,
   charAnnotatedB64,
   charComparison,
+  modelPredictions,
   plate,
   onOpenLightbox,
 }: {
@@ -60,6 +62,7 @@ function CharacterSegmentationSection({
   lineCount?: number
   charAnnotatedB64?: string
   charComparison?: CharAlgorithmComparisonReport | null
+  modelPredictions?: ParallelModelPrediction[]
   plate?: string
   onOpenLightbox: (item: { title: string; src: string }) => void
 }) {
@@ -76,6 +79,15 @@ function CharacterSegmentationSection({
     { key: 'LDA', label: 'HOG + LDA' },
     { key: 'DecisionTree', label: 'HOG + Decision Tree' },
   ]
+
+  const liveByKey: Record<string, ParallelModelPrediction> = {}
+  for (const item of modelPredictions ?? []) {
+    if (item && item.key) liveByKey[item.key] = item
+  }
+
+  const primaryWinnerKey = charComparison?.winner || 'SVM_RBF'
+  const primaryChars = liveByKey[primaryWinnerKey]?.characters ?? list
+  const primaryPlate = (liveByKey[primaryWinnerKey]?.plate || plate || '').toUpperCase()
 
   const renderRow = (items: SegmentedCharacter[], rowTitle: string, rowBadgeClass: string) => (
     <div className="char-row-group">
@@ -128,7 +140,7 @@ function CharacterSegmentationSection({
         <div>
           <h3>Tách ảnh từng ký tự &amp; Sắp xếp thứ tự đọc từ trên xuống</h3>
           <p>
-            Vùng biển số do YOLOv8 cắt ra được chia thành <strong>{list.length} ảnh ký tự độc lập</strong>, tự động nhận biết biển 1 dòng / 2 dòng và giải mã bằng mô hình <strong>HOG + SVM</strong>.
+            Vùng biển số do YOLOv8 cắt ra được chia thành <strong>{list.length} ảnh ký tự độc lập</strong>, tự động nhận biết biển 1 dòng / 2 dòng và đưa đồng thời vào <strong>4 mô hình phân loại HOG (324 chiều)</strong>.
           </p>
         </div>
         {effectiveLines > 0 && (
@@ -180,42 +192,193 @@ function CharacterSegmentationSection({
         </div>
       )}
 
-      {charComparison?.algorithms && (
-        <div className="model-evaluation" style={{ marginTop: 16 }}>
-          <h4>Đối sánh mô hình phân loại ảnh ký tự (Đặc trưng HOG 32×32 → 324 chiều)</h4>
+      {/* BẢNG 1: BẢNG ĐỌC TỪNG KÝ TỰ TRÊN BIỂN SỐ CỦA 4 THUẬT TOÁN */}
+      {list.length > 0 && (modelPredictions?.length ?? 0) > 0 && (
+        <div className="model-evaluation parallel-char-matrix-block" style={{ marginTop: 18 }}>
+          <div className="parallel-block-header">
+            <h4>1. Bảng đọc từng ký tự trên biển số của 4 thuật toán (Chạy song song)</h4>
+            <span className="parallel-live-pill">4 mô hình chạy đồng thời trên {list.length} ký tự</span>
+          </div>
           <div className="model-evaluation-table-wrap">
-            <table>
+            <table className="parallel-char-matrix-table">
               <thead>
                 <tr>
-                  <th>Mô hình phân loại ký tự</th>
-                  <th>Accuracy (Tập test thật)</th>
-                  <th>Macro-F1</th>
-                  <th>Tốc độ (ms / ký tự)</th>
+                  <th className="sticky-algo-col">Thuật toán phân loại</th>
+                  {list.map((seg, idx) => {
+                    const orderNum = seg.order ?? idx + 1
+                    const rowTag = effectiveLines === 2 ? `D${seg.row ?? 1}` : null
+                    return (
+                      <th key={`head-${orderNum}-${idx}`} className="char-col-head">
+                        <div className="char-col-head-inner">
+                          <span className="char-col-idx">
+                            #{orderNum}{rowTag ? ` · ${rowTag}` : ''}
+                          </span>
+                          {seg.crop_jpeg_b64 && (
+                            <div
+                              className="char-col-mini-thumb"
+                              onClick={() => onOpenLightbox({
+                                title: `Ký tự #${orderNum} - Dòng ${seg.row ?? 1}`,
+                                src: `data:image/jpeg;base64,${seg.crop_jpeg_b64}`,
+                              })}
+                              title="Bấm để phóng to ảnh ký tự"
+                            >
+                              <img src={`data:image/jpeg;base64,${seg.crop_jpeg_b64}`} alt={`#${orderNum}`} />
+                            </div>
+                          )}
+                        </div>
+                      </th>
+                    )
+                  })}
+                  <th className="assembled-plate-col">Biển số ghép</th>
                 </tr>
               </thead>
               <tbody>
                 {charModels.map(({ key, label }) => {
-                  const m = charComparison.algorithms?.[key]
-                  if (!m) return null
-                  const isWinner = charComparison.winner === key
+                  const live = liveByKey[key]
+                  if (!live) return null
+                  const isWinner = (live.is_winner ?? (primaryWinnerKey === key))
                   return (
-                    <tr key={key} style={isWinner ? { background: '#f5f0fc' } : undefined}>
-                      <th>
-                        {label} {isWinner ? '★' : ''}
+                    <tr key={`matrix-${key}`} className={isWinner ? 'winner-algo-row' : undefined}>
+                      <th className="sticky-algo-col">
+                        <div className="algo-name-cell">
+                          <span>{label}</span>
+                          {isWinner && <span className="winner-star-badge">★ Chính</span>}
+                        </div>
                       </th>
-                      <td>{typeof m.accuracy === 'number' ? `${(m.accuracy * 100).toFixed(2)}%` : '—'}</td>
-                      <td>{typeof m.f1_macro === 'number' ? `${(m.f1_macro * 100).toFixed(2)}%` : '—'}</td>
-                      <td>{typeof m.ms_per_char === 'number' ? m.ms_per_char.toFixed(3) : '—'}</td>
+                      {list.map((_seg, idx) => {
+                        const cell = live.characters?.[idx]
+                        const baseChar = primaryChars?.[idx]?.char
+                        const isDiff = Boolean(cell && baseChar && cell.char !== baseChar)
+                        const confText = cell && typeof cell.confidence === 'number'
+                          ? `${(cell.confidence * 100).toFixed(0)}%`
+                          : '—'
+                        return (
+                          <td
+                            key={`${key}-c-${idx}`}
+                            className={`char-matrix-cell ${isDiff ? 'char-matrix-diff' : ''}`}
+                            title={
+                              cell
+                                ? `${label} · Ký tự #${idx + 1}: ${cell.char} (${(cell.confidence * 100).toFixed(1)}%)${cell.constrained && cell.raw_char && cell.raw_char !== cell.char ? ` [Nhãn gốc: ${cell.raw_char}]` : ''}`
+                                : ''
+                            }
+                          >
+                            {cell ? (
+                              <div className="char-matrix-cell-inner">
+                                <span className="char-matrix-glyph">{cell.char}</span>
+                                <span className="char-matrix-prob">{confText}</span>
+                                {cell.constrained && cell.raw_char && cell.raw_char !== cell.char && (
+                                  <span className="char-matrix-fix">{cell.raw_char}&rarr;{cell.char}</span>
+                                )}
+                              </div>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                        )
+                      })}
+                      <td className="assembled-plate-col">
+                        <span className={`plate-mini-pill ${live.plate.toUpperCase() === primaryPlate ? 'plate-mini-match' : 'plate-mini-diff'}`}>
+                          {live.plate || '—'}
+                        </span>
+                      </td>
                     </tr>
                   )
                 })}
               </tbody>
             </table>
           </div>
-          {charComparison.speed_benchmark?.scope === 'classifier_predict' && (
-            <p>
-              Tốc độ đo trên CPU với {charComparison.speed_benchmark.samples.toLocaleString('vi-VN')} ký tự kiểm thử.
-              Mỗi lượt phân loại {charComparison.speed_benchmark.batch_size} ký tự từ đặc trưng HOG đã tính sẵn.
+          <p className="matrix-footnote">
+            Ô tô màu cam nhạt đánh dấu vị trí ký tự thuật toán đọc khác với mô hình chính <strong>HOG + SVM (RBF)</strong>. Nhãn nhỏ dạng <code>B&rarr;8</code> thể hiện bước hậu xử lý theo luật vị trí biển số Việt Nam.
+          </p>
+        </div>
+      )}
+
+      {/* BẢNG 2: BẢNG KẾT QUẢ ĐỌC SO SÁNH CỦA 4 THUẬT TOÁN */}
+      {(charComparison?.algorithms || (modelPredictions?.length ?? 0) > 0) && (
+        <div className="model-evaluation" style={{ marginTop: 16 }}>
+          <div className="parallel-block-header">
+            <h4>2. Bảng kết quả đọc so sánh của 4 thuật toán (Accuracy, Macro-F1, ms/ký tự)</h4>
+          </div>
+          <div className="model-evaluation-table-wrap">
+            <table className="parallel-summary-table">
+              <thead>
+                <tr>
+                  <th>Thuật toán phân loại ký tự</th>
+                  <th>Kết quả đọc biển số</th>
+                  <th>Độ tin cậy TB</th>
+                  <th>Accuracy (Tập test)</th>
+                  <th>Macro-F1</th>
+                  <th>ms / ký tự</th>
+                </tr>
+              </thead>
+              <tbody>
+                {charModels.map(({ key, label }) => {
+                  const live = liveByKey[key]
+                  const bench = charComparison?.algorithms?.[key]
+                  if (!live && !bench) return null
+                  const isWinner = live?.is_winner ?? (primaryWinnerKey === key)
+                  const accVal = live?.accuracy ?? bench?.accuracy
+                  const f1Val = live?.f1_macro ?? bench?.f1_macro
+                  const benchMs = live?.ms_per_char ?? bench?.ms_per_char
+                  const liveMs = live?.live_ms_per_char
+                  const sameAsWinner = live?.plate && primaryPlate && live.plate.toUpperCase() === primaryPlate
+
+                  return (
+                    <tr key={`sum-${key}`} className={isWinner ? 'winner-algo-row' : undefined}>
+                      <th>
+                        <div className="algo-name-cell">
+                          <span>{label}</span>
+                          {isWinner && <span className="winner-star-badge">★ Winner</span>}
+                        </div>
+                      </th>
+                      <td>
+                        {live?.plate ? (
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <span className={`plate-mini-pill ${sameAsWinner ? 'plate-mini-match' : 'plate-mini-diff'}`}>
+                              {live.plate}
+                            </span>
+                            {live.valid ? (
+                              <span className="mini-valid-tag valid-ok">{'\u2713'} Chuẩn VN</span>
+                            ) : (
+                              <span className="mini-valid-tag valid-warn">Sai chuẩn</span>
+                            )}
+                          </div>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <td>
+                        {live && typeof live.confidence === 'number' ? (
+                          <strong>{(live.confidence * 100).toFixed(1)}%</strong>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <td>{typeof accVal === 'number' ? <strong>{`${(accVal * 100).toFixed(2)}%`}</strong> : '—'}</td>
+                      <td>{typeof f1Val === 'number' ? `${(f1Val * 100).toFixed(2)}%` : '—'}</td>
+                      <td>
+                        {typeof liveMs === 'number' ? (
+                          <div className="speed-cell-stack">
+                            <strong>{liveMs.toFixed(3)} ms</strong>
+                            {typeof benchMs === 'number' && (
+                              <span className="speed-bench-sub">chuẩn test: {benchMs.toFixed(3)} ms</span>
+                            )}
+                          </div>
+                        ) : typeof benchMs === 'number' ? (
+                          `${benchMs.toFixed(3)} ms`
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+          {charComparison?.speed_benchmark?.scope === 'classifier_predict' && (
+            <p className="matrix-footnote">
+              Các chỉ số <strong>Accuracy</strong> và <strong>Macro-F1</strong> được chấm độc lập trên tập Test thật ({charComparison.test_samples?.toLocaleString('vi-VN') ?? '1.508'} ảnh ký tự). Cột <strong>ms / ký tự</strong> hiển thị tốc độ thực tế vừa đo trên biển số này kèm mốc benchmark CPU ({charComparison.speed_benchmark.samples.toLocaleString('vi-VN')} mẫu).
             </p>
           )}
         </div>
@@ -299,6 +462,7 @@ export default function App() {
   const [cameraBusy, setCameraBusy] = useState(false)
   const [cameraStatus, setCameraStatus] = useState('Camera chưa bật.')
   const [latestPreview, setLatestPreview] = useState<PlatePreview | null>(null)
+  const [cameraAnalysis, setCameraAnalysis] = useState<PlatePreview | ScanResult | null>(null)
   const [lastSavedScan, setLastSavedScan] = useState<PlateScanDto | null>(null)
   const [stableCount, setStableCount] = useState(0)
 
@@ -412,6 +576,9 @@ export default function App() {
         const preview = await previewPlate(frameBlob)
         if (isCancelled) return
         setLatestPreview(preview)
+        if (preview.characters && preview.characters.length > 0) {
+          setCameraAnalysis(preview)
+        }
         const rawPlate = preview.valid && preview.plate ? preview.plate.toUpperCase().replace(/[^A-Z0-9]/g, '') : ''
         if (!rawPlate) {
           stablePlateCandidate.current = { plate: '', count: 0 }
@@ -432,6 +599,9 @@ export default function App() {
             setCameraStatus(`Đã xác thực ${rawPlate}! Đang lưu vào SQL Server...`)
             try {
               const scanRes = await scanPlate(frameBlob)
+              if (scanRes.characters && scanRes.characters.length > 0) {
+                setCameraAnalysis(scanRes)
+              }
               setRefreshKey(k => k + 1)
               setCameraStatus(`Đã lưu biển số ${rawPlate} vào cơ sở dữ liệu thành công!`)
               setLastSavedScan({
@@ -468,6 +638,10 @@ export default function App() {
     try {
       const blob = await captureFrameBlob()
       const res = await scanPlate(blob)
+      setLatestPreview(res)
+      if (res.characters && res.characters.length > 0) {
+        setCameraAnalysis(res)
+      }
       setUploadResult(res)
       setRefreshKey(k => k + 1)
       setCameraStatus(`Đã nhận diện: ${res.plate || 'Không tìm thấy'} (${(Number(res.confidence || 0) * 100).toFixed(1)}%)`)
@@ -601,12 +775,13 @@ export default function App() {
 
         {/* ======== TAB 1: CAMERA ======== */}
         {activeMenu === 'camera' && (
+          <>
           <div className="gate-layout">
             <section className="panel gate-panel">
               <div className="panel-header">
                 <div>
                   <h3>Quét camera theo thời gian thực</h3>
-                  <p>YOLOv8 cắt vùng biển số, tách từng ảnh ký tự 1–2 dòng, sau đó HOG + SVM đọc và ghép thành biển số.</p>
+                  <p>YOLOv8 cắt vùng biển số, tách từng ảnh ký tự 1–2 dòng và chạy song song 4 mô hình Học máy để đối sánh trực tiếp.</p>
                 </div>
                 <span className={cameraOn ? 'status-pill status-open' : 'status-pill status-closed'}>
                   {cameraOn ? 'Đang hoạt động' : 'Camera đã tắt'}
@@ -749,13 +924,46 @@ export default function App() {
                     <li>Webcam liên tục chụp khung hình và gửi đến Python AI Service.</li>
                     <li><strong>YOLOv8</strong> phát hiện và cắt riêng vùng ảnh biển số.</li>
                     <li><strong>Tách từng ký tự &amp; Sắp xếp 1–2 dòng:</strong> chia ảnh biển số thành từng ảnh ký tự nhỏ, bù góc nghiêng và sắp thứ tự từ dòng trên xuống dòng dưới, trái sang phải.</li>
-                    <li><strong>HOG + SVM-RBF</strong> nhận dạng từng ảnh ký tự, áp dụng luật vị trí biển số Việt Nam rồi ghép các ký tự theo thứ tự đọc.</li>
+                    <li><strong>Chạy song song 4 thuật toán ML (HOG 324 chiều):</strong> <code>SVM-RBF</code>, <code>Logistic Regression</code>, <code>LDA</code> và <code>Decision Tree</code> đồng thời đọc từng ký tự và lập bảng đối sánh trực tiếp.</li>
                     <li>Khi kết quả khớp trong <strong>3 khung hình liên tiếp</strong>, hệ thống gửi lượt nhận diện sang <strong>.NET API</strong> để lưu vào <strong>SQL Server</strong>.</li>
                   </ol>
                 </div>
               </section>
             </div>
           </div>
+
+          {cameraAnalysis && ((cameraAnalysis.characters?.length ?? 0) > 0 || (cameraAnalysis.model_predictions?.length ?? 0) > 0) && (
+            <section className="panel full-panel" style={{ marginTop: 18, padding: '16px 20px 22px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', paddingBottom: 12, borderBottom: '1px solid #eee9f6' }}>
+                <div>
+                  <strong style={{ fontSize: 15, color: '#302842' }}>
+                    Đối sánh song song 4 thuật toán từ khung hình Camera mới nhất
+                  </strong>
+                  <div style={{ fontSize: 12, color: '#7d758d', marginTop: 3 }}>
+                    Biển số phát hiện chính: <strong>{formatPlate(cameraAnalysis.plate)}</strong> &middot; Giữ bảng ổn định kể cả khi tắt webcam để tiện thuyết trình.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  style={{ width: 'auto', margin: 0, minHeight: 32, padding: '6px 11px' }}
+                  onClick={() => setCameraAnalysis(null)}
+                >
+                  Xóa bảng tạm
+                </button>
+              </div>
+              <CharacterSegmentationSection
+                characters={cameraAnalysis.characters}
+                lineCount={cameraAnalysis.line_count}
+                charAnnotatedB64={cameraAnalysis.char_annotated_jpeg_b64}
+                charComparison={cameraAnalysis.char_algorithm_comparison}
+                modelPredictions={cameraAnalysis.model_predictions}
+                plate={cameraAnalysis.plate}
+                onOpenLightbox={setLightbox}
+              />
+            </section>
+          )}
+          </>
         )}
 
         {/* ======== TAB 2: UPLOAD ======== */}
@@ -881,6 +1089,7 @@ export default function App() {
                     lineCount={uploadResult.line_count}
                     charAnnotatedB64={uploadResult.char_annotated_jpeg_b64}
                     charComparison={uploadResult.char_algorithm_comparison}
+                    modelPredictions={uploadResult.model_predictions}
                     plate={uploadResult.plate}
                     onOpenLightbox={setLightbox}
                   />

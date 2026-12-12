@@ -1,0 +1,55 @@
+{
+  "meta": {
+    "train_samples": 8726,
+    "test_samples": 1508,
+    "note": "Train = ảnh ký tự thật của tập Train (chưa gồm ảnh giả lập bù lớp R). ms/ký tự: batch=1, 1 luồng CPU, trung vị 3 lần, 400 mẫu mỗi tập.",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "cpu": "Intel64 Family 6 Model 165 Stepping 3, GenuineIntel"
+  },
+  "rows": [
+    {
+      "Thuật toán": "SVM_RBF",
+      "Train Accuracy": 0.9991977996791199,
+      "Test Accuracy": 0.9675066312997348,
+      "Chênh lệch Acc (Train-Test)": 0.031691168379385126,
+      "Train Macro-F1": 0.9992081671134969,
+      "Test Macro-F1": 0.9537213664549883,
+      "Chênh lệch F1 (Train-Test)": 0.04548680065850863,
+      "Train ms/ký tự": 2.4997,
+      "Test ms/ký tự": 2.802
+    },
+    {
+      "Thuật toán": "LogisticRegression",
+      "Train Accuracy": 0.9846435938574375,
+      "Test Accuracy": 0.9562334217506632,
+      "Chênh lệch Acc (Train-Test)": 0.028410172106774323,
+      "Train Macro-F1": 0.9846296720107897,
+      "Test Macro-F1": 0.9355600280684063,
+      "Chênh lệch F1 (Train-Test)": 0.049069643942383334,
+      "Train ms/ký tự": 0.3805,
+      "Test ms/ký tự": 0.4191
+    },
+    {
+      "Thuật toán": "LDA",
+      "Train Accuracy": 0.9186339674535869,
+      "Test Accuracy": 0.9456233421750663,
+      "Chênh lệch Acc (Train-Test)": -0.02698937472147933,
+      "Train Macro-F1": 0.9186683747279419,
+      "Test Macro-F1": 0.912032479792668,
+      "Chênh lệch F1 (Train-Test)": 0.006635894935273945,
+      "Train ms/ký tự": 0.2003,
+      "Test ms/ký tự": 0.1729
+    },
+    {
+      "Thuật toán": "DecisionTree",
+      "Train Accuracy": 0.9186339674535869,
+      "Test Accuracy": 0.8096816976127321,
+      "Chênh lệch Acc (Train-Test)": 0.10895226984085482,
+      "Train Macro-F1": 0.9172018059394728,
+      "Test Macro-F1": 0.7452665068303956,
+      "Chênh lệch F1 (Train-Test)": 0.17193529910907712,
+      "Train ms/ký tự": 0.1047,
+      "Test ms/ký tự": 0.1148
+    }
+  ]
+}
